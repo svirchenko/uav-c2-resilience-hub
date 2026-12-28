@@ -8,7 +8,98 @@
 
 ---
 
-## 2. Link-Resilience Finite State Machine
+## 2. C4 Architecture Diagrams
+
+### 2.1 C4 Level 1 — System Context
+
+Highlights the overall system boundary, human users (**UAV Operator**, **SRE / Engineer**), and external integrations (**ArduPilot Copter SITL / Autopilot**, **Prometheus & Grafana**, **OpenStreetMap Tile CDN**).
+
+![C4 Level 1 — System Context Diagram](diagrams/c4-system-context.png)
+
+<details>
+<summary>View Mermaid Source — C4 System Context (Architecture-as-Code: <code>docs/diagrams/c4-system-context.mmd</code>)</summary>
+
+```mermaid
+flowchart TB
+    classDef person fill:#08427B,stroke:#052E56,color:#FFFFFF,rx:10,ry:10
+    classDef system fill:#1168BD,stroke:#0B4884,color:#FFFFFF,rx:8,ry:8
+    classDef external fill:#6B7280,stroke:#4B5563,color:#FFFFFF,rx:8,ry:8
+
+    operator["<b>UAV Operator</b><br/><i>[Person]</i><br/>Plans waypoint missions, commands takeoff/RTL,<br/>triggers EW faults & monitors link health"]:::person
+    sre["<b>SRE / Engineer</b><br/><i>[Person]</i><br/>Monitors telemetry latency, packet loss,<br/>edge buffer depth & link incidents"]:::person
+
+    c2_hub["<b>UAV C2 Telemetry & Link-Resilience Hub</b><br/><i>[Software System]</i><br/>FastAPI C2 backend, deterministic Link-Resilience FSM,<br/>EW fault injector, edge replay & Leaflet map UI"]:::system
+
+    ardupilot["<b>ArduPilot Copter SITL / Autopilot</b><br/><i>[External System]</i><br/>Executes GUIDED, AUTO & onboard<br/>FS_GCS_ENABLE=1 autonomous RTL"]:::external
+    observability["<b>Prometheus & Grafana</b><br/><i>[External System]</i><br/>1s time-series scraping & live<br/>UAV C2 link-resilience dashboards"]:::external
+    osm["<b>OpenStreetMap Tile CDN</b><br/><i>[External System]</i><br/>Serves tactical map background tiles"]:::external
+
+    operator -->|"Commands missions, EW faults & map<br/>[HTTP :8000 / WS 10Hz]"| c2_hub
+    sre -->|"Views live dashboards & PromQL<br/>[HTTP :3000 / :9090]"| observability
+    c2_hub <-->|"Flight commands, heartbeats & telemetry<br/>[MAVLink TCP :5760]"| ardupilot
+    observability -->|"Scrapes /metrics every 1s<br/>[HTTP GET :8000]"| c2_hub
+    c2_hub -->|"Loads map tiles in browser UI<br/>[HTTPS :443]"| osm
+```
+
+</details>
+
+### 2.2 C4 Level 2 — Container Diagram
+
+Shows every runtime container, database, protocol, and port inside the `docker-compose.yml` stack (**Leaflet Tactical Map UI**, **C2 Core Service**, **SQLite WAL DB**, **ArduPilot Copter SITL**, **Prometheus**, and **Grafana**).
+
+![C4 Level 2 — Container Diagram](diagrams/c4-container.png)
+
+<details>
+<summary>View Mermaid Source — C4 Container Diagram (Architecture-as-Code: <code>docs/diagrams/c4-container.mmd</code>)</summary>
+
+```mermaid
+flowchart TB
+    classDef person fill:#08427B,stroke:#052E56,color:#FFFFFF,rx:10,ry:10
+    classDef container fill:#438DD5,stroke:#2E6295,color:#FFFFFF,rx:8,ry:8
+    classDef db fill:#438DD5,stroke:#2E6295,color:#FFFFFF
+    classDef external fill:#6B7280,stroke:#4B5563,color:#FFFFFF,rx:8,ry:8
+
+    operator["<b>UAV Operator</b><br/><i>[Person]</i><br/>Controls missions & EW faults"]:::person
+    sre["<b>SRE / Engineer</b><br/><i>[Person]</i><br/>Monitors dashboards & metrics"]:::person
+
+    subgraph stack["UAV C2 Full Stack — docker-compose.yml (Docker Bridge Network)"]
+        direction TB
+        ui["<b>Leaflet Tactical Map UI</b><br/><i>[Container: Browser SPA — HTML / JS / Leaflet]</i><br/>Rotating quadcopter icon, waypoints,<br/>dead-reckoning line, HUD & EW controls"]:::container
+
+        c2_core["<b>C2 Core Service</b><br/><i>[Container: Python 3.12 / FastAPI / AsyncIO]</i><br/>REST API (:8000), 10Hz WS Hub, LinkStateMachine,<br/>EwFaultInjector, TelemetryRingBuffer, MavlinkAdapter"]:::container
+
+        sqlite[("<b>C2 State Database</b><br/><i>[SQLite WAL Volume: /app/data/uav_c2.db]</i><br/>missions, telemetry_log (uav_id, seq_id),<br/>link_incidents")]:::db
+
+        sitl["<b>ArduPilot Copter SITL</b><br/><i>[Container: radarku/ardupilot-sitl]</i><br/>ArduCopter flight simulator with onboard<br/>FS_GCS_ENABLE=1 RTL failsafe"]:::container
+
+        prometheus["<b>Prometheus</b><br/><i>[Container: prom/prometheus]</i><br/>1s scrape of c2-core:8000/metrics<br/>(24h TSDB retention)"]:::container
+
+        grafana["<b>Grafana</b><br/><i>[Container: grafana/grafana]</i><br/>Pre-provisioned 8-panel UAV C2<br/>Link-Resilience dashboard"]:::container
+    end
+
+    osm["<b>OpenStreetMap Tile CDN</b><br/><i>[External System]</i><br/>Map background tiles"]:::external
+    qgc["<b>QGroundControl v4.4 Stable</b><br/><i>[External Desktop GCS — Optional]</i><br/>3D HUD, autopilot params & synced waypoints"]:::external
+
+    operator -->|"Operates map & controls<br/>[HTTP :8000]"| ui
+    ui -->|"Fetches map tiles<br/>[HTTPS :443]"| osm
+    ui -->|"Mission & EW Commands (/api/v1/*)<br/>[HTTP REST :8000]"| c2_core
+    c2_core -->|"10Hz Live Telemetry & Link Events<br/>[WebSocket ws://:8000/ws/telemetry]"| ui
+    c2_core -->|"Persists missions, telemetry & incidents<br/>[SQLite WAL File I/O]"| sqlite
+    c2_core <-->|"Mission handshake, commands & 10Hz telemetry<br/>[MAVLink TCP :5760]"| sitl
+    qgc <-->|"Parallel GCS via QgcMavlinkProxy<br/>[MAVLink2 TCP :5762 -> sitl:5762]"| c2_core
+    prometheus -->|"Scrapes uav_* metrics (1s)<br/>[HTTP GET :8000/metrics]"| c2_core
+    grafana -->|"Queries time-series<br/>[PromQL HTTP :9090]"| prometheus
+    sre -->|"Views live dashboards<br/>[HTTP :3000]"| grafana
+    sre -->|"Ad-hoc PromQL queries<br/>[HTTP :9090]"| prometheus
+
+    style stack fill:#F8FAFC,stroke:#64748B,stroke-dasharray: 6 4,color:#0F172A
+```
+
+</details>
+
+---
+
+## 3. Link-Resilience Finite State Machine
 
 ```mermaid
 stateDiagram-v2
@@ -27,7 +118,7 @@ stateDiagram-v2
 
 ---
 
-## 3. EW Blackout & Telemetry Reconciliation Sequence
+## 4. EW Blackout & Telemetry Reconciliation Sequence
 
 ```mermaid
 sequenceDiagram
@@ -67,7 +158,7 @@ sequenceDiagram
 
 ---
 
-## 4. Python Class Architecture
+## 5. Python Class Architecture
 
 ```mermaid
 classDiagram
@@ -117,7 +208,7 @@ classDiagram
 
 ---
 
-## 5. Persistence Schema (`SQLite WAL`)
+## 6. Persistence Schema (`SQLite WAL`)
 
 ```mermaid
 erDiagram
@@ -154,3 +245,26 @@ erDiagram
         datetime occurred_at
     }
 ```
+
+---
+
+## 7. Observability Stack (`Prometheus + Grafana`)
+
+`docker-compose.yml` runs a local observability layer alongside `sitl` and `c2-core`:
+
+- **Prometheus (`:9090`)** scrapes `c2-core:8000/metrics` at `1s` resolution (configured in `observability/prometheus.yml`) so short 10–15s EW blackouts and replay bursts are captured cleanly.
+- **Grafana (`:3000`)** auto-provisions the Prometheus datasource and loads `observability/grafana/dashboards/uav-c2-resilience.json` as the default home dashboard (anonymous Admin enabled for frictionless local demos), exposing 8 live panels covering `uav_link_state`, `uav_heartbeat_age_seconds`, `uav_edge_buffer_depth`, `uav_packets_received_total`, `uav_packets_dropped_total`, `uav_replayed_frames_total`, `uav_telemetry_latency_ms`, and `uav_link_incidents_total`.
+
+---
+
+## 8. Scope Boundaries & Production-Readiness Gaps (Out of Scope for v1)
+
+This repository is a **reference architecture and local simulation hub**, not a drop-in combat/field-ready C2 deployment. The following real-world production concerns are intentionally out of scope for v1:
+
+| Area | Current v1 Implementation | What Is Needed for Real-World / Field Production |
+| :--- | :--- | :--- |
+| **Edge Store-and-Forward Location** | `TelemetryRingBuffer` runs in-memory inside `c2-core` behind the simulated `EwFaultInjector`. | Must run **physically on the UAV's onboard companion computer** (backed by persistent storage such as SQLite/WAL or flash ring buffer) and sync over a reliable transport (e.g. gRPC/QUIC) after RF recovery; otherwise real air-link blackouts drop packets before the GCS ever sees them. |
+| **Real RF & Link Quality Telemetry** | `LinkStateMachine` tracks heartbeat age and simulated loss/RTT; `last_rtt_ms` reads `0.0` in SITL MAVLink mode. | Wire real MAVLink `TIMESYNC`/`PING` RTT probes and `RADIO_STATUS` (`rssi`, `remrssi`, `noise`, `rxerrors`) from physical datalink modems. |
+| **Transport Security & Multi-Link Failover** | Single unauthenticated TCP/UDP MAVLink connection; unauthenticated REST/WebSocket/Grafana endpoints. | Enable **MAVLink v2 message signing**, encrypted tunnels (mTLS / WireGuard), redundant multi-link failover (RF + LTE/5G + Satcom bonding), and OIDC/RBAC auth on C2 APIs and dashboards. |
+| **Command ACK & Parameter Verification** | `MavlinkAdapter` sends `ARM`, `TAKEOFF`, `RTL`, and `FS_GCS_ENABLE=1` without verifying `COMMAND_ACK` or reading back `FS_GCS_TIMEOUT`. | Await and validate `COMMAND_ACK` (`MAV_RESULT_ACCEPTED`) with bounded retries, and read back `PARAM_VALUE` for `FS_GCS_ENABLE` / `FS_GCS_TIMEOUT` so the GCS FSM threshold (`10s`) is guaranteed to match the flight controller. |
+| **High-Availability Storage & Fleet Scale** | Single-node `SQLite WAL` and single-UAV coordinator loop. | Migrate to HA **PostgreSQL / TimescaleDB** + durable message broker (NATS/Kafka) for multi-operator C2 and multi-UAV fleet deconfliction. |

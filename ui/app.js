@@ -6,13 +6,33 @@
     attribution: "&copy; OpenStreetMap contributors",
   }).addTo(map);
 
-  const uavMarker = L.circleMarker(DEFAULT_CENTER, {
-    radius: 8,
-    color: "#38bdf8",
-    fillColor: "#0ea5e9",
-    fillOpacity: 0.95,
-    weight: 2,
-  }).addTo(map).bindTooltip("UAV", { permanent: false });
+  function buildUavIcon(headingDeg, armed) {
+    const stroke = armed ? "#22c55e" : "#38bdf8";
+    const fill = armed ? "#16a34a" : "#0ea5e9";
+    return L.divIcon({
+      className: "uav-svg-marker",
+      iconSize: [40, 40],
+      iconAnchor: [20, 20],
+      html: `
+        <div style="width:40px;height:40px;display:flex;align-items:center;justify-content:center;transform:rotate(${headingDeg}deg);transition:transform 0.15s linear;filter:drop-shadow(0 2px 4px rgba(0,0,0,0.85));">
+          <svg viewBox="0 0 64 64" width="38" height="38" xmlns="http://www.w3.org/2000/svg">
+            <circle cx="14" cy="14" r="9" fill="rgba(15,23,42,0.75)" stroke="${stroke}" stroke-width="3"/>
+            <circle cx="50" cy="14" r="9" fill="rgba(15,23,42,0.75)" stroke="${stroke}" stroke-width="3"/>
+            <circle cx="14" cy="50" r="9" fill="rgba(15,23,42,0.75)" stroke="${stroke}" stroke-width="3"/>
+            <circle cx="50" cy="50" r="9" fill="rgba(15,23,42,0.75)" stroke="${stroke}" stroke-width="3"/>
+            <line x1="18" y1="18" x2="46" y2="46" stroke="${stroke}" stroke-width="4" stroke-linecap="round"/>
+            <line x1="46" y1="18" x2="18" y2="46" stroke="${stroke}" stroke-width="4" stroke-linecap="round"/>
+            <circle cx="32" cy="32" r="9" fill="${fill}" stroke="#0f172a" stroke-width="2.5"/>
+            <polygon points="32,6 25,22 39,22" fill="#facc15" stroke="#0f172a" stroke-width="2"/>
+          </svg>
+        </div>`,
+    });
+  }
+
+  const uavMarker = L.marker(DEFAULT_CENTER, {
+    icon: buildUavIcon(0, false),
+    zIndexOffset: 1000,
+  }).addTo(map).bindTooltip("UAV", { permanent: true, direction: "right", offset: [18, 0] });
 
   const drMarker = L.circleMarker(DEFAULT_CENTER, {
     radius: 7,
@@ -72,6 +92,8 @@
 
       const pos = [t.lat, t.lon];
       uavMarker.setLatLng(pos);
+      uavMarker.setIcon(buildUavIcon(t.heading_deg || 0, Boolean(t.armed)));
+      uavMarker.setTooltipContent(`${snap.uav_id || "UAV"} • ${t.alt_rel_m.toFixed(0)}m`);
       const pts = trackLine.getLatLngs();
       const prev = pts.length ? pts[pts.length - 1] : null;
       if (!prev || prev.lat !== t.lat || prev.lng !== t.lon) {

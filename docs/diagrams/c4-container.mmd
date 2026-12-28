@@ -1,0 +1,40 @@
+flowchart TB
+    classDef person fill:#08427B,stroke:#052E56,color:#FFFFFF,rx:10,ry:10
+    classDef container fill:#438DD5,stroke:#2E6295,color:#FFFFFF,rx:8,ry:8
+    classDef db fill:#438DD5,stroke:#2E6295,color:#FFFFFF
+    classDef external fill:#6B7280,stroke:#4B5563,color:#FFFFFF,rx:8,ry:8
+
+    operator["<b>UAV Operator</b><br/><i>[Person]</i><br/>Controls missions & EW faults"]:::person
+    sre["<b>SRE / Engineer</b><br/><i>[Person]</i><br/>Monitors dashboards & metrics"]:::person
+
+    subgraph stack["UAV C2 Full Stack — docker-compose.yml (Docker Bridge Network)"]
+        direction TB
+        ui["<b>Leaflet Tactical Map UI</b><br/><i>[Container: Browser SPA — HTML / JS / Leaflet]</i><br/>Rotating quadcopter icon, waypoints,<br/>dead-reckoning line, HUD & EW controls"]:::container
+
+        c2_core["<b>C2 Core Service</b><br/><i>[Container: Python 3.12 / FastAPI / AsyncIO]</i><br/>REST API (:8000), 10Hz WS Hub, LinkStateMachine,<br/>EwFaultInjector, TelemetryRingBuffer, MavlinkAdapter"]:::container
+
+        sqlite[("<b>C2 State Database</b><br/><i>[SQLite WAL Volume: /app/data/uav_c2.db]</i><br/>missions, telemetry_log (uav_id, seq_id),<br/>link_incidents")]:::db
+
+        sitl["<b>ArduPilot Copter SITL</b><br/><i>[Container: radarku/ardupilot-sitl]</i><br/>ArduCopter flight simulator with onboard<br/>FS_GCS_ENABLE=1 RTL failsafe"]:::container
+
+        prometheus["<b>Prometheus</b><br/><i>[Container: prom/prometheus]</i><br/>1s scrape of c2-core:8000/metrics<br/>(24h TSDB retention)"]:::container
+
+        grafana["<b>Grafana</b><br/><i>[Container: grafana/grafana]</i><br/>Pre-provisioned 8-panel UAV C2<br/>Link-Resilience dashboard"]:::container
+    end
+
+    osm["<b>OpenStreetMap Tile CDN</b><br/><i>[External System]</i><br/>Map background tiles"]:::external
+    qgc["<b>QGroundControl v4.4 Stable</b><br/><i>[External Desktop GCS — Optional]</i><br/>3D HUD, autopilot params & synced waypoints"]:::external
+
+    operator -->|"Operates map & controls<br/>[HTTP :8000]"| ui
+    ui -->|"Fetches map tiles<br/>[HTTPS :443]"| osm
+    ui -->|"Mission & EW Commands (/api/v1/*)<br/>[HTTP REST :8000]"| c2_core
+    c2_core -->|"10Hz Live Telemetry & Link Events<br/>[WebSocket ws://:8000/ws/telemetry]"| ui
+    c2_core -->|"Persists missions, telemetry & incidents<br/>[SQLite WAL File I/O]"| sqlite
+    c2_core <-->|"Mission handshake, commands & 10Hz telemetry<br/>[MAVLink TCP :5760]"| sitl
+    qgc <-->|"Parallel GCS via QgcMavlinkProxy<br/>[MAVLink2 TCP :5762 -> sitl:5762]"| c2_core
+    prometheus -->|"Scrapes uav_* metrics (1s)<br/>[HTTP GET :8000/metrics]"| c2_core
+    grafana -->|"Queries time-series<br/>[PromQL HTTP :9090]"| prometheus
+    sre -->|"Views live dashboards<br/>[HTTP :3000]"| grafana
+    sre -->|"Ad-hoc PromQL queries<br/>[HTTP :9090]"| prometheus
+
+    style stack fill:#F8FAFC,stroke:#64748B,stroke-dasharray: 6 4,color:#0F172A

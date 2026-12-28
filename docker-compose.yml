@@ -3,14 +3,20 @@ services:
     image: radarku/ardupilot-sitl:latest
     platform: linux/amd64
     tty: true
+    entrypoint:
+      - /bin/sh
+      - -c
+      - /ardupilot/Tools/autotest/sim_vehicle.py --vehicle $${VEHICLE} -I0 --custom-location=$${LAT},$${LON},$${ALT},$${DIR} -w --frame $${MODEL} --no-rebuild --no-mavproxy --speedup $${SPEEDUP} --add-param-file=/params/copter-resilience.parm
     environment:
-      - VEHICLE=arducopter
+      - VEHICLE=ArduCopter
       - MODEL=+
       - LAT=${HOME_LAT:-50.4501}
       - LON=${HOME_LON:-30.5234}
       - ALT=100
       - DIR=0
       - SPEEDUP=1
+    volumes:
+      - ./sitl/params/copter-resilience.parm:/params/copter-resilience.parm:ro
     ports:
       - "5760:5760"
     restart: unless-stopped
@@ -21,6 +27,7 @@ services:
       dockerfile: Dockerfile
     ports:
       - "${C2_PORT:-8000}:8000"
+      - "5762:5762"
     environment:
       - UAV_ADAPTER=mavlink
       - UAV_ID=${UAV_ID:-uav-alpha-01}
@@ -32,6 +39,36 @@ services:
       - c2_data:/app/data
     depends_on:
       - sitl
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=24h"
+    depends_on:
+      - c2-core
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/uav-c2-resilience.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
     restart: unless-stopped
 
 volumes:

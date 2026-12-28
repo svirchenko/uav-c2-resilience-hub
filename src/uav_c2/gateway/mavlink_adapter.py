@@ -34,6 +34,9 @@ class MavlinkAdapter:
         self._battery_pct = 100.0
         self._flight_mode = "UNKNOWN"
         self._armed = False
+        self._mission_req_queue: asyncio.Queue[tuple[str, int]] = asyncio.Queue()
+        self._mission_ack_event: asyncio.Event = asyncio.Event()
+        self._mission_ack_type: int | None = None
 
     @property
     def adapter_name(self) -> str:
@@ -155,32 +158,105 @@ class MavlinkAdapter:
             return
         from pymavlink import mavutil
 
-        count = len(waypoints)
+        # Drain any stale mission handshake messages
+        while not self._mission_req_queue.empty():
+            self._mission_req_queue.get_nowait()
+        self._mission_ack_event.clear()
+        self._mission_ack_type = None
+
+        # ArduPilot Copter expects seq=0 to be Home; mission waypoints start at seq=1
+        home_lat = self._lat if self._lat != 0.0 else waypoints[0].lat
+        home_lon = self._lon if self._lon != 0.0 else waypoints[0].lon
+        items: list[tuple[float, float, float]] = [(home_lat, home_lon, 0.0)] + [
+            (wp.lat, wp.lon, wp.alt_m) for wp in waypoints
+        ]
+
         await asyncio.to_thread(
             self._conn.mav.mission_count_send,
             self._conn.target_system,
             self._conn.target_component,
-            count,
+            len(items),
         )
-        for idx, wp in enumerate(waypoints):
-            await asyncio.to_thread(
-                self._conn.mav.mission_item_int_send,
-                self._conn.target_system,
-                self._conn.target_component,
-                idx,
-                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-                mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
-                1 if idx == 0 else 0,
-                1,
-                0,
-                0,
-                0,
-                0,
-                int(wp.lat * 1e7),
-                int(wp.lon * 1e7),
-                wp.alt_m,
+
+        # Respond to ArduPilot's MISSION_REQUEST(_INT) handshake until MISSION_ACK
+        deadline = asyncio.get_running_loop().time() + 10.0
+        while not self._mission_ack_event.is_set():
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                logger.warning("Timed out waiting for ArduPilot MISSION_ACK")
+                break
+            req_task = asyncio.create_task(self._mission_req_queue.get())
+            ack_task = asyncio.create_task(self._mission_ack_event.wait())
+            done, pending = await asyncio.wait(
+                {req_task, ack_task},
+                timeout=min(remaining, 1.0),
+                return_when=asyncio.FIRST_COMPLETED,
             )
+            for p in pending:
+                p.cancel()
+            if ack_task in done:
+                break
+            if req_task in done:
+                req_type, seq = req_task.result()
+                if 0 <= seq < len(items):
+                    lat, lon, alt = items[seq]
+                    if req_type == "MISSION_REQUEST_INT":
+                        await asyncio.to_thread(
+                            self._conn.mav.mission_item_int_send,
+                            self._conn.target_system,
+                            self._conn.target_component,
+                            seq,
+                            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+                            mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+                            0,
+                            1,
+                            0,
+                            0,
+                            0,
+                            0,
+                            int(lat * 1e7),
+                            int(lon * 1e7),
+                            float(alt),
+                        )
+                    else:
+                        await asyncio.to_thread(
+                            self._conn.mav.mission_item_send,
+                            self._conn.target_system,
+                            self._conn.target_component,
+                            seq,
+                            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+                            mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+                            0,
+                            1,
+                            0,
+                            0,
+                            0,
+                            0,
+                            float(lat),
+                            float(lon),
+                            float(alt),
+                        )
+
+        logger.info(
+            "Mission upload complete (%d waypoints, ack=%s); switching to AUTO",
+            len(waypoints),
+            self._mission_ack_type,
+        )
         await self._set_mode("AUTO")
+        await asyncio.to_thread(
+            self._conn.mav.command_long_send,
+            self._conn.target_system,
+            self._conn.target_component,
+            mavutil.mavlink.MAV_CMD_MISSION_START,
+            0,
+            1,
+            len(waypoints),
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
 
     async def return_to_launch(self) -> None:
         await self._set_mode("RTL")
@@ -198,7 +274,15 @@ class MavlinkAdapter:
         while self._running and self._conn is not None:
             msg = await asyncio.to_thread(
                 self._conn.recv_match,
-                type=["GLOBAL_POSITION_INT", "VFR_HUD", "SYS_STATUS", "HEARTBEAT"],
+                type=[
+                    "GLOBAL_POSITION_INT",
+                    "VFR_HUD",
+                    "SYS_STATUS",
+                    "HEARTBEAT",
+                    "MISSION_REQUEST_INT",
+                    "MISSION_REQUEST",
+                    "MISSION_ACK",
+                ],
                 blocking=True,
                 timeout=0.25,
             )
@@ -206,7 +290,12 @@ class MavlinkAdapter:
                 continue
 
             mtype = msg.get_type()
-            if mtype == "HEARTBEAT":
+            if mtype in ("MISSION_REQUEST_INT", "MISSION_REQUEST"):
+                self._mission_req_queue.put_nowait((mtype, int(msg.seq)))
+            elif mtype == "MISSION_ACK":
+                self._mission_ack_type = int(msg.type)
+                self._mission_ack_event.set()
+            elif mtype == "HEARTBEAT":
                 self._armed = bool(msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
                 self._flight_mode = str(mavutil.mode_string_v10(msg))
             elif mtype == "SYS_STATUS" and msg.battery_remaining >= 0:

@@ -1,6 +1,12 @@
 # ArduPilot Copter Link-Resilience Failsafe Parameters
 # Trigger autonomous Return-to-Launch (RTL) when GCS heartbeat is lost
 FS_GCS_ENABLE 1
-FS_GCS_TIMEOUT 10
 RTL_ALT 3500
 ARMING_CHECK 0
+# Stream MAVLink2 telemetry at 10Hz on SERIAL2 (TCP 5762) for QGroundControl
+SERIAL2_PROTOCOL 2
+SR2_POSITION 10
+SR2_EXTRA1 10
+SR2_EXTRA2 10
+SR2_EXT_STAT 2
+SR2_RAW_SENS 2

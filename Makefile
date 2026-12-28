@@ -1,17 +1,13 @@
-.PHONY: install up up-mock down test lint typecheck check demo clean
+.PHONY: install up down test lint typecheck check demo clean
 
 install:
 	python3 -m pip install -e ".[dev,mavlink]"
 
 up:
-	docker compose up --build
-
-up-mock:
-	docker compose -f docker-compose.mock.yml up --build
+	docker compose up --build -d
 
 down:
 	docker compose down -v
-	docker compose -f docker-compose.mock.yml down -v
 
 run-local:
 	UAV_ADAPTER=mock uvicorn uav_c2.core.app:app --reload --host 0.0.0.0 --port 8000

@@ -21,13 +21,24 @@ from uav_c2.gateway.fault_injector import EwFaultInjector
 from uav_c2.gateway.mavlink_adapter import MavlinkAdapter
 from uav_c2.gateway.mock_uav_adapter import MockUavAdapter
 from uav_c2.gateway.ports import UavLinkProtocol
+from uav_c2.gateway.qgc_proxy import QgcMavlinkProxy
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
 
-UI_DIR = Path(__file__).resolve().parents[3] / "ui"
+def _resolve_ui_dir() -> Path:
+    for candidate in (
+        Path(__file__).resolve().parents[3] / "ui",
+        Path.cwd() / "ui",
+    ):
+        if candidate.is_dir():
+            return candidate
+    return Path.cwd() / "ui"
+
+
+UI_DIR = _resolve_ui_dir()
 
 
 def _build_adapter(settings: Settings) -> UavLinkProtocol:
@@ -77,11 +88,17 @@ def create_app(
             watchdog_interval_s=watchdog_interval_s,
         )
         app_instance.state.coordinator = coord
+        qgc_proxy: QgcMavlinkProxy | None = None
+        if cfg.uav_adapter == "mavlink" and adapter is None:
+            qgc_proxy = QgcMavlinkProxy()
+            await qgc_proxy.start()
         await coord.start()
         try:
             yield
         finally:
             await coord.stop()
+            if qgc_proxy is not None:
+                await qgc_proxy.stop()
 
     application = FastAPI(
         title="UAV C2 Telemetry & Link-Resilience Hub",
