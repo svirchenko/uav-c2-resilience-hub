@@ -43,22 +43,48 @@ class MavlinkAdapter:
         from pymavlink import mavutil
 
         self._running = True
-        logger.info("Listening for MAVLink heartbeat on %s", self._connection_url)
-        self._conn = await asyncio.to_thread(mavutil.mavlink_connection, self._connection_url)
+        logger.info("Connecting to MAVLink endpoint %s", self._connection_url)
 
-        # Wait for initial SITL heartbeat with retry loop
         for attempt in range(1, 31):
             if not self._running:
                 return
-            hb = await asyncio.to_thread(self._conn.wait_heartbeat, True, 2.0)
-            if hb is not None:
+            try:
+                conn = await asyncio.to_thread(mavutil.mavlink_connection, self._connection_url)
+                hb = await asyncio.to_thread(conn.wait_heartbeat, True, 2.0)
+                if hb is not None:
+                    self._conn = conn
+                    logger.info(
+                        "Connected to MAVLink system=%s component=%s",
+                        self._conn.target_system,
+                        self._conn.target_component,
+                    )
+                    # Request 10Hz telemetry streams and enable 10s GCS link-loss RTL failsafe
+                    await asyncio.to_thread(
+                        self._conn.mav.request_data_stream_send,
+                        self._conn.target_system,
+                        self._conn.target_component,
+                        mavutil.mavlink.MAV_DATA_STREAM_ALL,
+                        10,
+                        1,
+                    )
+                    await asyncio.to_thread(
+                        self._conn.mav.param_set_send,
+                        self._conn.target_system,
+                        self._conn.target_component,
+                        b"FS_GCS_ENABLE",
+                        1.0,
+                        mavutil.mavlink.MAV_PARAM_TYPE_INT8,
+                    )
+                    return
+                await asyncio.to_thread(conn.close)
+            except Exception as exc:
                 logger.info(
-                    "Connected to MAVLink system=%s component=%s",
-                    self._conn.target_system,
-                    self._conn.target_component,
+                    "Waiting for ArduPilot SITL (%s) attempt %d/30: %s",
+                    self._connection_url,
+                    attempt,
+                    exc,
                 )
-                return
-            logger.info("Waiting for ArduPilot SITL heartbeat (attempt %d/30)...", attempt)
+            await asyncio.sleep(2.0)
         raise TimeoutError(f"No MAVLink heartbeat received on {self._connection_url}")
 
     async def close(self) -> None:

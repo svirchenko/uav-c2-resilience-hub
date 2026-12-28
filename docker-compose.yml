@@ -1,13 +1,18 @@
 services:
   sitl:
-    build:
-      context: ./sitl
-      dockerfile: Dockerfile
+    image: radarku/ardupilot-sitl:latest
     platform: linux/amd64
+    tty: true
     environment:
-      - HOME_LAT=${HOME_LAT:-50.4501}
-      - HOME_LON=${HOME_LON:-30.5234}
-      - C2_TARGET=c2-core:14550
+      - VEHICLE=arducopter
+      - MODEL=+
+      - LAT=${HOME_LAT:-50.4501}
+      - LON=${HOME_LON:-30.5234}
+      - ALT=100
+      - DIR=0
+      - SPEEDUP=1
+    ports:
+      - "5760:5760"
     restart: unless-stopped
 
   c2-core:
@@ -19,7 +24,7 @@ services:
     environment:
       - UAV_ADAPTER=mavlink
       - UAV_ID=${UAV_ID:-uav-alpha-01}
-      - MAVLINK_CONNECTION_URL=udp:0.0.0.0:14550
+      - MAVLINK_CONNECTION_URL=tcp:sitl:5760
       - HOME_LAT=${HOME_LAT:-50.4501}
       - HOME_LON=${HOME_LON:-30.5234}
       - DB_PATH=/app/data/uav_c2.db
