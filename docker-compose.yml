@@ -1,0 +1,33 @@
+services:
+  sitl:
+    build:
+      context: ./sitl
+      dockerfile: Dockerfile
+    platform: linux/amd64
+    environment:
+      - HOME_LAT=${HOME_LAT:-50.4501}
+      - HOME_LON=${HOME_LON:-30.5234}
+      - C2_TARGET=c2-core:14550
+    restart: unless-stopped
+
+  c2-core:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${C2_PORT:-8000}:8000"
+    environment:
+      - UAV_ADAPTER=mavlink
+      - UAV_ID=${UAV_ID:-uav-alpha-01}
+      - MAVLINK_CONNECTION_URL=udp:0.0.0.0:14550
+      - HOME_LAT=${HOME_LAT:-50.4501}
+      - HOME_LON=${HOME_LON:-30.5234}
+      - DB_PATH=/app/data/uav_c2.db
+    volumes:
+      - c2_data:/app/data
+    depends_on:
+      - sitl
+    restart: unless-stopped
+
+volumes:
+  c2_data:

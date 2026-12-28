@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UAV C2 Telemetry &amp; Link-Resilience Hub</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="ws-dot"></span>
+      <h1>UAV C2 Telemetry &amp; Link-Resilience Hub</h1>
+      <span class="pill muted" id="adapter-pill">adapter: --</span>
+    </div>
+    <div class="status-group">
+      <span class="badge state-disconnected" id="link-badge">DISCONNECTED</span>
+      <a class="nav-link" href="/docs" target="_blank">OpenAPI Docs ↗</a>
+      <a class="nav-link" href="/metrics" target="_blank">Prometheus ↗</a>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="map-panel">
+      <div id="map"></div>
+      <div class="map-hint">Click map to add mission waypoints • Dashed orange line = Dead-Reckoning projection during LINK_LOST</div>
+    </section>
+
+    <aside class="sidebar">
+      <section class="card">
+        <h2>Telemetry HUD</h2>
+        <div class="grid-2">
+          <div class="metric"><span class="label">Flight Mode</span><strong id="m-mode">--</strong></div>
+          <div class="metric"><span class="label">Armed</span><strong id="m-armed">--</strong></div>
+          <div class="metric"><span class="label">Altitude (AGL)</span><strong id="m-alt">-- m</strong></div>
+          <div class="metric"><span class="label">Groundspeed</span><strong id="m-speed">-- m/s</strong></div>
+          <div class="metric"><span class="label">Heading</span><strong id="m-hdg">--°</strong></div>
+          <div class="metric"><span class="label">Battery</span><strong id="m-bat">--%</strong></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Link Health &amp; Reconciliation</h2>
+        <div class="grid-2">
+          <div class="metric"><span class="label">Heartbeat Age</span><strong id="m-age">-- s</strong></div>
+          <div class="metric"><span class="label">Rolling Loss</span><strong id="m-loss">0.0%</strong></div>
+          <div class="metric"><span class="label">Edge Buffer</span><strong id="m-buf">0 frames</strong></div>
+          <div class="metric"><span class="label">Replayed Total</span><strong id="m-replayed">0</strong></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Mission Control</h2>
+        <div class="btn-row">
+          <button class="btn primary" id="btn-takeoff">Arm &amp; Takeoff (30m)</button>
+          <button class="btn success" id="btn-mission">Start Mission (<span id="wp-count">0</span>)</button>
+        </div>
+        <div class="btn-row">
+          <button class="btn warning" id="btn-rtl">Command RTL</button>
+          <button class="btn secondary" id="btn-clear-wp">Clear Waypoints</button>
+        </div>
+        <p class="cmd-feedback" id="cmd-feedback">Ready. Click the map to drop waypoints.</p>
+      </section>
+
+      <section class="card ew-card">
+        <h2>EW Fault Injection</h2>
+        <div class="btn-row">
+          <button class="btn danger" id="btn-blackout">15s EW Blackout</button>
+          <button class="btn warning" id="btn-degrade">30% Loss + 500ms</button>
+        </div>
+        <div class="btn-row">
+          <button class="btn secondary" id="btn-clear-ew">Clear EW Impairments</button>
+        </div>
+      </section>
+
+      <section class="card log-card">
+        <h2>Link Incident Audit Log</h2>
+        <ul id="incident-log" class="incident-list"></ul>
+      </section>
+    </aside>
+  </main>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

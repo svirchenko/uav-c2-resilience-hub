@@ -1,0 +1,6 @@
+# ArduPilot Copter Link-Resilience Failsafe Parameters
+# Trigger autonomous Return-to-Launch (RTL) when GCS heartbeat is lost
+FS_GCS_ENABLE 1
+FS_GCS_TIMEOUT 10
+RTL_ALT 3500
+ARMING_CHECK 0

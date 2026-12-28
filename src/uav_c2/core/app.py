@@ -1,0 +1,134 @@
+"""FastAPI application factory wiring C2 Core, WebSockets, Prometheus, and Operator UI."""
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from uav_c2.config import Settings
+from uav_c2.core.coordinator import C2Coordinator
+from uav_c2.core.metrics import C2Metrics
+from uav_c2.core.repository import MissionRepository
+from uav_c2.core.routes_ew import router as ew_router
+from uav_c2.core.routes_missions import router as missions_router
+from uav_c2.core.ws_hub import WebSocketHub
+from uav_c2.domain.link_fsm import LinkThresholds
+from uav_c2.gateway.fault_injector import EwFaultInjector
+from uav_c2.gateway.mavlink_adapter import MavlinkAdapter
+from uav_c2.gateway.mock_uav_adapter import MockUavAdapter
+from uav_c2.gateway.ports import UavLinkProtocol
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+
+UI_DIR = Path(__file__).resolve().parents[3] / "ui"
+
+
+def _build_adapter(settings: Settings) -> UavLinkProtocol:
+    if settings.uav_adapter == "mavlink":
+        return MavlinkAdapter(
+            connection_url=settings.mavlink_connection_url,
+            uav_id=settings.uav_id,
+        )
+    return MockUavAdapter(
+        uav_id=settings.uav_id,
+        home_lat=settings.home_lat,
+        home_lon=settings.home_lon,
+        tick_hz=settings.telemetry_hz,
+        gcs_failsafe_timeout_s=settings.link_failsafe_rtl_age_s,
+    )
+
+
+def create_app(
+    settings: Settings | None = None,
+    adapter: UavLinkProtocol | None = None,
+    fault_injector: EwFaultInjector | None = None,
+    watchdog_interval_s: float = 0.25,
+) -> FastAPI:
+    """Create a configured FastAPI app instance with isolated state for testing."""
+    cfg = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        uav_adapter = adapter or _build_adapter(cfg)
+        thresholds = LinkThresholds(
+            degraded_age_s=cfg.link_degraded_age_s,
+            lost_age_s=cfg.link_lost_age_s,
+            failsafe_rtl_age_s=cfg.link_failsafe_rtl_age_s,
+            degraded_loss_pct=cfg.link_degraded_loss_pct,
+            degraded_rtt_ms=cfg.link_degraded_rtt_ms,
+            recovery_streak_required=cfg.link_recovery_streak,
+        )
+        coord = C2Coordinator(
+            uav_id=cfg.uav_id,
+            adapter=uav_adapter,
+            repository=MissionRepository(cfg.db_path),
+            ws_hub=WebSocketHub(),
+            metrics=C2Metrics(),
+            fault_injector=fault_injector or EwFaultInjector(),
+            thresholds=thresholds,
+            edge_buffer_max_frames=cfg.edge_buffer_max_frames,
+            watchdog_interval_s=watchdog_interval_s,
+        )
+        app_instance.state.coordinator = coord
+        await coord.start()
+        try:
+            yield
+        finally:
+            await coord.stop()
+
+    application = FastAPI(
+        title="UAV C2 Telemetry & Link-Resilience Hub",
+        version="0.1.0",
+        description=(
+            "Fault-tolerant UAV Command & Control platform demonstrating deterministic EW "
+            "link-loss FSM, edge store-and-forward replay, and ArduPilot SITL/MAVLink."
+        ),
+        lifespan=lifespan,
+    )
+
+    application.include_router(missions_router)
+    application.include_router(ew_router)
+
+    @application.get("/metrics", include_in_schema=False)
+    async def prometheus_metrics() -> Response:
+        coord: C2Coordinator = application.state.coordinator
+        payload, content_type = coord.metrics.render()
+        return Response(content=payload, media_type=content_type)
+
+    @application.websocket("/ws/telemetry")
+    async def telemetry_ws(ws: WebSocket) -> None:
+        coord: C2Coordinator = application.state.coordinator
+        await coord.ws_hub.connect(ws)
+        try:
+            await ws.send_json(
+                {
+                    "type": "snapshot",
+                    "snapshot": coord.get_snapshot().model_dump(mode="json"),
+                }
+            )
+            while True:
+                # Keep socket open; client pings/messages are ignored cleanly
+                await ws.receive_text()
+        except WebSocketDisconnect:
+            await coord.ws_hub.disconnect(ws)
+        except Exception:
+            await coord.ws_hub.disconnect(ws)
+
+    if UI_DIR.exists():
+        application.mount("/static", StaticFiles(directory=str(UI_DIR)), name="static")
+
+        @application.get("/", include_in_schema=False)
+        async def index() -> FileResponse:
+            return FileResponse(UI_DIR / "index.html")
+
+    return application
+
+
+app = create_app()
