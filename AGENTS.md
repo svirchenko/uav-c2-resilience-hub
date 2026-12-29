@@ -1,4 +1,4 @@
-# CLAUDE.md — Engineering Rules & AI Coding Harness Conventions
+# AGENTS.md — Engineering Rules & AI Coding Harness Conventions
 
 This repository follows clean, deterministic, architecture-first Python 3.12 engineering practices.
 

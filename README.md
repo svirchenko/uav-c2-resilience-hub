@@ -19,7 +19,7 @@ Built with **Python 3.12**, **FastAPI**, **ArduPilot SITL / MAVLink**, **WebSock
 - **Dual Hexagonal Adapters (`UavLinkProtocol`):**
   - **`MockUavAdapter`** (default): zero-dependency 10Hz UAV kinematics simulator mirroring ArduPilot's `FS_GCS_ENABLE=1` autonomous RTL failsafe — boots in **<3 seconds** on any OS/ARM/x86 laptop.
   - **`MavlinkAdapter`**: real UDP MAVLink integration against containerized **ArduPilot Copter SITL** (`docker-compose.yml`).
-- **Observability & Governance:** Built-in **Prometheus** (`:9090`, 1s scrape) + auto-provisioned **Grafana** dashboard (`:3000`, zero login) visualizing link-state transitions, heartbeat age, telemetry latency percentiles (p50/p95/p99), packet drop/replay rates, and edge buffer depth; persistent link-incident audit log, Architecture Decision Records (`docs/ADR-*.md`), strict `mypy` + `ruff` + `pytest` CI, and `CLAUDE.md` AI coding harness rules.
+- **Observability & Governance:** Built-in **Prometheus** (`:9090`, 1s scrape) + auto-provisioned **Grafana** dashboard (`:3000`, zero login) visualizing link-state transitions, heartbeat age, telemetry latency percentiles (p50/p95/p99), packet drop/replay rates, and edge buffer depth; persistent link-incident audit log, Architecture Decision Records (`docs/ADR-*.md`), strict `mypy` + `ruff` + `pytest` CI, and `AGENTS.md` AI coding harness rules.
 
 ---
 
@@ -102,7 +102,7 @@ mypy src                     # Strict static type checking
 - [`docs/ADR-002-telemetry-buffering.md`](docs/ADR-002-telemetry-buffering.md) — Bounded edge ring buffer & idempotent sequence replay
 - [`docs/ADR-003-protocol-boundaries.md`](docs/ADR-003-protocol-boundaries.md) — Hexagonal adapter boundary between MAVLink UDP and C2 Core
 - [`docs/LOCAL_DEV_AND_DEMO.md`](docs/LOCAL_DEV_AND_DEMO.md) — Detailed local setup, Windows/macOS tips, and troubleshooting
-- [`CLAUDE.md`](CLAUDE.md) — AI coding harness rules and verification workflow
+- [`AGENTS.md`](AGENTS.md) — Vendor-agnostic AI coding harness rules and verification workflow
 
 ---
 
