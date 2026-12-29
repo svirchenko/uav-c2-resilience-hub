@@ -9,10 +9,13 @@ flowchart TB
     c2_hub["<b>UAV C2 Telemetry & Link-Resilience Hub</b><br/><i>[Software System]</i><br/>FastAPI C2 backend, deterministic Link-Resilience FSM,<br/>EW fault injector, edge replay & Leaflet map UI"]:::system
 
     ardupilot["<b>ArduPilot Copter SITL / Autopilot</b><br/><i>[External System]</i><br/>Executes GUIDED, AUTO & onboard<br/>FS_GCS_ENABLE=1 autonomous RTL"]:::external
+    qgc["<b>QGroundControl v4.4 Stable</b><br/><i>[External Desktop GCS — Optional]</i><br/>3D HUD, autopilot params & synced waypoints"]:::external
     observability["<b>Prometheus & Grafana</b><br/><i>[External System]</i><br/>1s time-series scraping & live<br/>UAV C2 link-resilience dashboards"]:::external
     osm["<b>OpenStreetMap Tile CDN</b><br/><i>[External System]</i><br/>Serves tactical map background tiles"]:::external
 
     operator -->|"Commands missions, EW faults & map<br/>[HTTP :8000 / WS 10Hz]"| c2_hub
+    operator -->|"Optional 3D HUD & ground-truth GCS<br/>[Desktop App]"| qgc
+    qgc <-->|"Parallel MAVLink2 via QgcMavlinkProxy<br/>[MAVLink TCP :5762]"| c2_hub
     sre -->|"Views live dashboards & PromQL<br/>[HTTP :3000 / :9090]"| observability
     c2_hub <-->|"Flight commands, heartbeats & telemetry<br/>[MAVLink TCP :5760]"| ardupilot
     observability -->|"Scrapes /metrics every 1s<br/>[HTTP GET :8000]"| c2_hub

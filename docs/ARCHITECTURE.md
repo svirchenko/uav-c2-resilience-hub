@@ -12,7 +12,7 @@
 
 ### 2.1 C4 Level 1 — System Context
 
-Highlights the overall system boundary, human users (**UAV Operator**, **SRE / Engineer**), and external integrations (**ArduPilot Copter SITL / Autopilot**, **Prometheus & Grafana**, **OpenStreetMap Tile CDN**).
+Highlights the overall system boundary, human users (**UAV Operator**, **SRE / Engineer**), and external integrations (**ArduPilot Copter SITL / Autopilot**, **QGroundControl v4.4 Stable**, **Prometheus & Grafana**, **OpenStreetMap Tile CDN**).
 
 ![C4 Level 1 — System Context Diagram](diagrams/c4-system-context.png)
 
@@ -31,10 +31,13 @@ flowchart TB
     c2_hub["<b>UAV C2 Telemetry & Link-Resilience Hub</b><br/><i>[Software System]</i><br/>FastAPI C2 backend, deterministic Link-Resilience FSM,<br/>EW fault injector, edge replay & Leaflet map UI"]:::system
 
     ardupilot["<b>ArduPilot Copter SITL / Autopilot</b><br/><i>[External System]</i><br/>Executes GUIDED, AUTO & onboard<br/>FS_GCS_ENABLE=1 autonomous RTL"]:::external
+    qgc["<b>QGroundControl v4.4 Stable</b><br/><i>[External Desktop GCS — Optional]</i><br/>3D HUD, autopilot params & synced waypoints"]:::external
     observability["<b>Prometheus & Grafana</b><br/><i>[External System]</i><br/>1s time-series scraping & live<br/>UAV C2 link-resilience dashboards"]:::external
     osm["<b>OpenStreetMap Tile CDN</b><br/><i>[External System]</i><br/>Serves tactical map background tiles"]:::external
 
     operator -->|"Commands missions, EW faults & map<br/>[HTTP :8000 / WS 10Hz]"| c2_hub
+    operator -->|"Optional 3D HUD & ground-truth GCS<br/>[Desktop App]"| qgc
+    qgc <-->|"Parallel MAVLink2 via QgcMavlinkProxy<br/>[MAVLink TCP :5762]"| c2_hub
     sre -->|"Views live dashboards & PromQL<br/>[HTTP :3000 / :9090]"| observability
     c2_hub <-->|"Flight commands, heartbeats & telemetry<br/>[MAVLink TCP :5760]"| ardupilot
     observability -->|"Scrapes /metrics every 1s<br/>[HTTP GET :8000]"| c2_hub
@@ -248,12 +251,22 @@ erDiagram
 
 ---
 
-## 7. Observability Stack (`Prometheus + Grafana`)
+## 7. Observability Stack (`Prometheus + Grafana`) & QGroundControl Integration
 
+### 7.1 Prometheus + Grafana
 `docker-compose.yml` runs a local observability layer alongside `sitl` and `c2-core`:
 
 - **Prometheus (`:9090`)** scrapes `c2-core:8000/metrics` at `1s` resolution (configured in `observability/prometheus.yml`) so short 10–15s EW blackouts and replay bursts are captured cleanly.
 - **Grafana (`:3000`)** auto-provisions the Prometheus datasource and loads `observability/grafana/dashboards/uav-c2-resilience.json` as the default home dashboard (anonymous Admin enabled for frictionless local demos), exposing 8 live panels covering `uav_link_state`, `uav_heartbeat_age_seconds`, `uav_edge_buffer_depth`, `uav_packets_received_total`, `uav_packets_dropped_total`, `uav_replayed_frames_total`, `uav_telemetry_latency_ms`, and `uav_link_incidents_total`.
+
+### 7.2 Parallel QGroundControl Desktop GCS (`QgcMavlinkProxy`, TCP `:5762`)
+`c2-core` runs an embedded async MAVLink 2 proxy (`src/uav_c2/gateway/qgc_proxy.py`) bridging **QGroundControl v4.4 Stable** (`TCP 127.0.0.1:5762`) to ArduPilot SITL's secondary serial port (`SERIAL2`, `sitl:5762`) while `c2-core` itself remains connected on `SERIAL0` (`sitl:5760`):
+
+- **Why a proxy instead of raw port forwarding?**
+  1. **Prevents SITL FTP thread crash:** `radarku/ardupilot-sitl` (ArduCopter 4.0.3) hits a `stack overflow in thread FTP` when QGC sends MAVLink 2 `FILE_TRANSFER_PROTOCOL` (msg ID `110`). The proxy clears `MAV_PROTOCOL_CAPABILITY_FTP` in `AUTOPILOT_VERSION` (msg ID `148`) and drops msg ID `110`, forcing QGC to download all 1,176 parameters cleanly via `PARAM_REQUEST_LIST`.
+  2. **Prevents GCS `sysid=255` echo conflict:** Filters out echoed GCS heartbeats (`sysid != 1`) originated by `c2-core` so QGC only sees UAV `System 1`.
+  3. **Guarantees 10Hz telemetry streams:** Automatically sends `REQUEST_DATA_STREAM(MAV_DATA_STREAM_ALL, 10 Hz)` after the first UAV heartbeat and ignores zero-rate stream resets, paired with `SERIAL2_PROTOCOL 2` and `SR2_*` defaults in `sitl/params/copter-resilience.parm`.
+- **Operational benefit:** Operators can fly and observe the exact same live UAV and synced mission waypoints in QGroundControl (with 3D attitude horizon and ground-truth autopilot state) while triggering 15s EW blackouts in the C2 Web UI.
 
 ---
 

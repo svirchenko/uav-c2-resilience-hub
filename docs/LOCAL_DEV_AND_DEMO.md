@@ -86,6 +86,10 @@ The script automatically:
 | `dockerd` fails with `iptables (nf_tables): CHAIN_ADD failed` | WSL2 kernel missing `nftables` modules | Run `update-alternatives --set iptables /usr/sbin/iptables-legacy` and `ip6tables-legacy` inside WSL2 |
 | Port `8000`, `3000`, or `9090` already in use | Another local service occupies the port | Override `C2_PORT`, `GRAFANA_PORT`, or `PROMETHEUS_PORT` in `.env` |
 | `sitl` takes ~15s before `CONNECTED` | ArduPilot EKF/GPS initialization on boot | Expected; `MavlinkAdapter` retries heartbeat automatically up to 60s |
-| UAV won't re-arm after long idle session | Simulated SITL battery drained (e.g. `10%`) | Reset SITL with `docker compose restart sitl` |
+| UAV won't re-arm after long idle session / `Potential Thrust Loss` in QGC | Simulated SITL battery drained (e.g. `7–10%`) | Reset SITL with `docker compose restart sitl` for a fresh 100% battery |
+| QGC error: `Vehicle 1 did not respond to request for parameters` / SITL `stack overflow in thread FTP` | Older ArduCopter 4.0.3 SITL crashes on MAVLink 2 FTP (`FILE_TRANSFER_PROTOCOL`) | Handled automatically by `QgcMavlinkProxy` (`c2-core:5762`), which clears `MAV_PROTOCOL_CAPABILITY_FTP` and filters msg ID `110` |
+| QGC Daily (v5) shows `Flying Auto` + `0.0 ft / 0°` and no drone on map | Nightly QGC Daily v5 has telemetry/rendering incompatibilities with ArduCopter 4.0.3 | Use **QGroundControl v4.4.5 Stable** (verified with full 3D HUD, 1,176 params, synced waypoints, and live drone marker) |
+| QGC popup: `Rally Point transfer failed` | ArduCopter 4.0.3 does not support MAVLink 2 `MAV_MISSION_TYPE_RALLY` | Harmless — click **OK**; mission waypoints and flight controls work normally |
+| QGC shows `System 255` instead of UAV `System 1` in MAVLink Inspector | Echoed GCS heartbeats (`sysid=255`) from `c2-core` collide with QGC's own `sysid=255` | Handled automatically by `QgcMavlinkProxy` (`if src_sys != 1: continue`) |
 | Apple Silicon (`arm64`) slow/failing on `sitl` | ArduPilot SITL image is `linux/amd64` | Enable Rosetta emulation in container runtime |
 | Map tiles don't load offline | OpenStreetMap CDN requires internet | REST API (`/docs`), Grafana (`:3000`), HUD metrics, EW controls, and marker tracks still work locally |

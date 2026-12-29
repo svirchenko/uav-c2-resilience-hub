@@ -35,6 +35,7 @@ flowchart LR
     COORD --> PROM["Prometheus\n(:9090 /metrics)"]
     PROM --> GRAF["Grafana Dashboard\n(:3000 Live Telemetry & EW)"]
     COORD -->|"10Hz WebSocket"| UI["Leaflet Tactical Map UI\n(HUD + EW Controls)"]
+    COORD <-->|"MAVLink2 Proxy :5762"| QGC["QGroundControl v4.4\n(Optional Desktop GCS)"]
 ```
 
 For detailed **FSM state diagrams**, **EW jamming sequence diagrams**, **Python class diagrams**, and **database ER schema**, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
