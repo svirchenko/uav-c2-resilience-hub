@@ -47,9 +47,21 @@ class C2Metrics:
             ["uav_id"],
             registry=self.registry,
         )
+        self.radio_rssi_dbm = Gauge(
+            "uav_radio_rssi_dbm",
+            "Observed radio signal strength (RSSI) in dBm from MAVLink RADIO_STATUS",
+            ["uav_id"],
+            registry=self.registry,
+        )
+        self.radio_noise_dbm = Gauge(
+            "uav_radio_noise_dbm",
+            "Observed radio noise floor in dBm from MAVLink RADIO_STATUS",
+            ["uav_id"],
+            registry=self.registry,
+        )
         self.telemetry_latency_ms = Histogram(
             "uav_telemetry_latency_ms",
-            "Observed one-way telemetry delay in milliseconds",
+            "Observed telemetry RTT/delay in milliseconds",
             ["uav_id"],
             buckets=(5, 25, 50, 100, 250, 400, 750, 1500, 3000),
             registry=self.registry,

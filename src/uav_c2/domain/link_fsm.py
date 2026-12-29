@@ -10,8 +10,11 @@ from uav_c2.domain.models import (
     StateTransition,
     TelemetryFrame,
 )
+from uav_c2.domain.safety import haversine_distance_m, initial_bearing_deg
 
 EARTH_RADIUS_M = 6_371_000.0
+CEP_GROWTH_M_PER_S = 1.5
+CEP_BASE_M = 5.0
 
 
 @dataclass(frozen=True)
@@ -44,9 +47,9 @@ class LinkStateMachine:
         self._thresholds = thresholds or LinkThresholds()
         self._state: LinkState = LinkState.DISCONNECTED
         self._last_seen_at: datetime | None = None
-        self._lost_since: datetime | None = None
         self._healthy_streak: int = 0
         self._last_loss_pct: float = 0.0
+        self._last_rtt_ms: float = 0.0
 
     @property
     def state(self) -> LinkState:
@@ -71,6 +74,7 @@ class LinkStateMachine:
         age_before = self.heartbeat_age_s(now) or 0.0
         self._last_seen_at = now
         self._last_loss_pct = loss_pct
+        self._last_rtt_ms = rtt_ms
 
         is_degraded_signal = (
             loss_pct >= self._thresholds.degraded_loss_pct
@@ -92,7 +96,6 @@ class LinkStateMachine:
             return self._transition(target, reason, now, age_before, loss_pct)
 
         if self._state in (LinkState.LINK_LOST, LinkState.FAILSAFE_RTL):
-            self._lost_since = None
             self._healthy_streak = 1 if is_healthy_signal else 0
             return self._transition(
                 LinkState.RECOVERED,
@@ -131,20 +134,47 @@ class LinkStateMachine:
                 self._healthy_streak = 0
             return None
 
-        # RECOVERED stays until mark_reconciled() is called (or timeout drops it)
         return None
 
-    def mark_reconciled(self, now: datetime, replayed_count: int = 0) -> StateTransition | None:
-        """Complete transition from RECOVERED -> CONNECTED once buffered telemetry is persisted."""
+    def mark_reconciled(
+        self,
+        now: datetime,
+        replayed_count: int = 0,
+        post_recovery_rtt_ms: float | None = None,
+        post_recovery_loss_pct: float | None = None,
+    ) -> StateTransition | None:
+        """Complete transition out of RECOVERED once buffered telemetry is persisted.
+
+        If post-recovery RTT or loss is still above degraded thresholds, transitions
+        into DEGRADED rather than prematurely reporting CONNECTED.
+        """
         if self._state != LinkState.RECOVERED:
             return None
         age = self.heartbeat_age_s(now) or 0.0
+        rtt = self._last_rtt_ms if post_recovery_rtt_ms is None else post_recovery_rtt_ms
+        loss = self._last_loss_pct if post_recovery_loss_pct is None else post_recovery_loss_pct
+        still_degraded = (
+            loss >= self._thresholds.degraded_loss_pct
+            or rtt > self._thresholds.degraded_rtt_ms
+        )
+        if still_degraded:
+            self._healthy_streak = 0
+            return self._transition(
+                LinkState.DEGRADED,
+                (
+                    f"Telemetry synced ({replayed_count} frames) but link remains degraded "
+                    f"(loss={loss:.1f}%, rtt={rtt:.0f}ms)"
+                ),
+                now,
+                age,
+                loss,
+            )
         return self._transition(
             LinkState.CONNECTED,
             f"Telemetry reconciliation complete ({replayed_count} buffered frames synced)",
             now,
             age,
-            self._last_loss_pct,
+            loss,
         )
 
     def evaluate_timeout(self, now: datetime) -> StateTransition | None:
@@ -155,7 +185,6 @@ class LinkStateMachine:
 
         if self._state in (LinkState.CONNECTED, LinkState.DEGRADED, LinkState.RECOVERED):
             if age >= self._thresholds.lost_age_s:
-                self._lost_since = self._last_seen_at or now
                 self._healthy_streak = 0
                 lost_lim = self._thresholds.lost_age_s
                 return self._transition(
@@ -192,12 +221,53 @@ class LinkStateMachine:
         last_frame: TelemetryFrame,
         now: datetime,
         max_projection_s: float = 30.0,
+        home_lat: float | None = None,
+        home_lon: float | None = None,
+        failsafe_rtl_active: bool = False,
+        failsafe_trigger_age_s: float = 10.0,
     ) -> DeadReckoningPoint:
-        """Project estimated UAV position using last known groundspeed and heading."""
+        """Project estimated UAV position and growing CEP uncertainty ring.
+
+        During LINK_LOST, projects along last known heading & groundspeed (COURSE_HOLD).
+        When ``failsafe_rtl_active`` is True and home coordinates are provided, bends the
+        projected vector toward home for the time elapsed past ``failsafe_trigger_age_s``.
+        """
         elapsed_s = min(
             max(0.0, (now - last_frame.timestamp_utc).total_seconds()),
             max_projection_s,
         )
+        cep_radius_m = round(CEP_BASE_M + elapsed_s * CEP_GROWTH_M_PER_S, 1)
+
+        if (
+            failsafe_rtl_active
+            and home_lat is not None
+            and home_lon is not None
+            and elapsed_s > failsafe_trigger_age_s
+        ):
+            # Step 1: Course-hold until failsafe trigger
+            p_turn = _project_point(
+                last_frame.lat,
+                last_frame.lon,
+                last_frame.heading_deg,
+                last_frame.groundspeed_ms * failsafe_trigger_age_s,
+            )
+            # Step 2: Project along home vector at nominal RTL speed (min 5 m/s if airborne)
+            rtl_speed = max(last_frame.groundspeed_ms, 5.0 if last_frame.alt_rel_m > 2.0 else 0.0)
+            rtl_elapsed = elapsed_s - failsafe_trigger_age_s
+            dist_to_home = haversine_distance_m(p_turn[0], p_turn[1], home_lat, home_lon)
+            rtl_dist = min(dist_to_home, rtl_speed * rtl_elapsed)
+            bearing_home = initial_bearing_deg(p_turn[0], p_turn[1], home_lat, home_lon)
+            lat2, lon2 = _project_point(p_turn[0], p_turn[1], bearing_home, rtl_dist)
+            return DeadReckoningPoint(
+                lat=round(lat2, 6),
+                lon=round(lon2, 6),
+                elapsed_s=round(elapsed_s, 2),
+                heading_deg=round(bearing_home, 1),
+                groundspeed_ms=round(rtl_speed, 2),
+                cep_radius_m=cep_radius_m,
+                mode_assumption="FAILSAFE_RTL_HOME_VECTOR",
+            )
+
         distance_m = last_frame.groundspeed_ms * elapsed_s
         if distance_m <= 0.0:
             return DeadReckoningPoint(
@@ -206,27 +276,24 @@ class LinkStateMachine:
                 elapsed_s=round(elapsed_s, 2),
                 heading_deg=last_frame.heading_deg,
                 groundspeed_ms=last_frame.groundspeed_ms,
+                cep_radius_m=cep_radius_m,
+                mode_assumption="COURSE_HOLD",
             )
 
-        bearing_rad = math.radians(last_frame.heading_deg)
-        lat1 = math.radians(last_frame.lat)
-        lon1 = math.radians(last_frame.lon)
-        angular_dist = distance_m / EARTH_RADIUS_M
-
-        lat2 = math.asin(
-            math.sin(lat1) * math.cos(angular_dist)
-            + math.cos(lat1) * math.sin(angular_dist) * math.cos(bearing_rad)
-        )
-        lon2 = lon1 + math.atan2(
-            math.sin(bearing_rad) * math.sin(angular_dist) * math.cos(lat1),
-            math.cos(angular_dist) - math.sin(lat1) * math.sin(lat2),
+        lat2, lon2 = _project_point(
+            last_frame.lat,
+            last_frame.lon,
+            last_frame.heading_deg,
+            distance_m,
         )
         return DeadReckoningPoint(
-            lat=round(math.degrees(lat2), 6),
-            lon=round(math.degrees(lon2), 6),
+            lat=round(lat2, 6),
+            lon=round(lon2, 6),
             elapsed_s=round(elapsed_s, 2),
             heading_deg=last_frame.heading_deg,
             groundspeed_ms=last_frame.groundspeed_ms,
+            cep_radius_m=cep_radius_m,
+            mode_assumption="COURSE_HOLD",
         )
 
     def _transition(
@@ -248,3 +315,29 @@ class LinkStateMachine:
             heartbeat_age_s=round(heartbeat_age_s, 2),
             packet_loss_pct=round(packet_loss_pct, 1),
         )
+
+
+def _project_point(
+    lat_deg: float,
+    lon_deg: float,
+    bearing_deg: float,
+    distance_m: float,
+) -> tuple[float, float]:
+    """Spherical Earth forward geodesic projection with longitude normalization."""
+    if distance_m <= 0.0:
+        return lat_deg, lon_deg
+    bearing_rad = math.radians(bearing_deg)
+    lat1 = math.radians(lat_deg)
+    lon1 = math.radians(lon_deg)
+    angular_dist = distance_m / EARTH_RADIUS_M
+
+    lat2 = math.asin(
+        math.sin(lat1) * math.cos(angular_dist)
+        + math.cos(lat1) * math.sin(angular_dist) * math.cos(bearing_rad)
+    )
+    lon2 = lon1 + math.atan2(
+        math.sin(bearing_rad) * math.sin(angular_dist) * math.cos(lat1),
+        math.cos(angular_dist) - math.sin(lat1) * math.sin(lat2),
+    )
+    lon2_deg = ((math.degrees(lon2) + 540.0) % 360.0) - 180.0
+    return math.degrees(lat2), lon2_deg

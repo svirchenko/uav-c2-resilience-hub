@@ -17,10 +17,24 @@ class Settings(BaseSettings):
 
     uav_adapter: Literal["mock", "mavlink"] = "mock"
     uav_id: str = "uav-alpha-01"
-    mavlink_connection_url: str = "udp:0.0.0.0:14550"
+    mavlink_connection_url: str = "tcp:sitl:5760"
+    mavlink_signing_key: str | None = None
 
+    # QGroundControl parallel MAVLink 2 proxy
+    qgc_proxy_enabled: bool = True
+    qgc_proxy_port: int = Field(default=5762, ge=1, le=65535)
+    qgc_upstream_host: str = "sitl"
+    qgc_upstream_port: int = Field(default=5762, ge=1, le=65535)
+
+    # Synthetic home coordinates (Kyiv demo center) & tactical safety envelope
     home_lat: float = Field(default=50.4501, ge=-90.0, le=90.0)
     home_lon: float = Field(default=30.5234, ge=-180.0, le=180.0)
+    geofence_max_radius_m: float = Field(default=5000.0, gt=50.0)
+    geofence_max_alt_m: float = Field(default=150.0, ge=10.0, le=500.0)
+
+    # Optional API Key RBAC: comma-separated "key:role" pairs (roles: operator, ew_sim, observer)
+    # Leave unset for frictionless local demo mode.
+    c2_api_keys: str | None = None
 
     c2_host: str = "0.0.0.0"
     c2_port: int = Field(default=8000, ge=1, le=65535)

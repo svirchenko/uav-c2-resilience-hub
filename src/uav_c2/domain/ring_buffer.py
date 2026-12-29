@@ -8,9 +8,10 @@ from uav_c2.domain.models import TelemetryFrame
 class TelemetryRingBuffer:
     """Fixed-capacity ring buffer preventing edge OOM while retaining recent telemetry.
 
-    When radio connectivity drops, frames are appended locally on the edge gateway.
-    Upon reconnect, ``drain_after(last_acked_seq)`` returns all unacknowledged frames
-    tagged with ``replayed=True`` for idempotent persistence in C2 Core.
+    When radio connectivity drops (partial loss or full blackout), dropped frames are
+    buffered locally on the edge gateway. Upon recovery, ``drain_all()`` or
+    ``drain_after(last_acked_seq)`` returns buffered frames tagged with ``replayed=True``
+    for idempotent persistence in C2 Core.
     """
 
     def __init__(self, max_size: int = 2000) -> None:
@@ -44,6 +45,17 @@ class TelemetryRingBuffer:
             for frame in self._buffer
             if frame.seq_id > last_acked_seq
         ]
+        self._buffer.clear()
+        return replayed
+
+    def drain_all(self) -> list[TelemetryFrame]:
+        """Return and clear all buffered dropped frames for gap-aware idempotent replay.
+
+        Unlike ``drain_after(high_water_mark)``, this preserves frames dropped during
+        partial loss (DEGRADED) whose ``seq_id`` precedes later delivered frames;
+        SQLite ``INSERT OR IGNORE`` guarantees idempotency if any frame was already stored.
+        """
+        replayed = [frame.model_copy(update={"replayed": True}) for frame in self._buffer]
         self._buffer.clear()
         return replayed
 

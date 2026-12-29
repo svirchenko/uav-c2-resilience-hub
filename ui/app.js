@@ -41,6 +41,14 @@
     fillOpacity: 0.5,
     dashArray: "4,4",
   });
+  const drCepCircle = L.circle(DEFAULT_CENTER, {
+    radius: 10,
+    color: "#f97316",
+    fillColor: "#fb923c",
+    fillOpacity: 0.14,
+    weight: 1.5,
+    dashArray: "4,6",
+  });
   const drLine = L.polyline([], { color: "#f97316", weight: 2, dashArray: "6,6" });
   const trackLine = L.polyline([], { color: "#38bdf8", weight: 2.5, opacity: 0.85 }).addTo(map);
   const missionLine = L.polyline([], { color: "#22c55e", weight: 2, dashArray: "4,6" }).addTo(map);
@@ -111,9 +119,12 @@
         const drPos = [snap.dead_reckoning.lat, snap.dead_reckoning.lon];
         drMarker.setLatLng(drPos).addTo(map);
         drLine.setLatLngs([pos, drPos]).addTo(map);
+        const cep = snap.dead_reckoning.cep_radius_m || 10;
+        drCepCircle.setLatLng(drPos).setRadius(cep).addTo(map);
       } else {
         if (map.hasLayer(drMarker)) map.removeLayer(drMarker);
         if (map.hasLayer(drLine)) map.removeLayer(drLine);
+        if (map.hasLayer(drCepCircle)) map.removeLayer(drCepCircle);
       }
     }
   }

@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from uav_c2.config import Settings
+from uav_c2.core.auth import parse_api_keys
 from uav_c2.core.coordinator import C2Coordinator
 from uav_c2.core.metrics import C2Metrics
 from uav_c2.core.repository import MissionRepository
@@ -17,6 +18,7 @@ from uav_c2.core.routes_ew import router as ew_router
 from uav_c2.core.routes_missions import router as missions_router
 from uav_c2.core.ws_hub import WebSocketHub
 from uav_c2.domain.link_fsm import LinkThresholds
+from uav_c2.domain.safety import SafetyEnvelope
 from uav_c2.gateway.fault_injector import EwFaultInjector
 from uav_c2.gateway.mavlink_adapter import MavlinkAdapter
 from uav_c2.gateway.mock_uav_adapter import MockUavAdapter
@@ -27,6 +29,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
+
 
 def _resolve_ui_dir() -> Path:
     for candidate in (
@@ -46,6 +49,7 @@ def _build_adapter(settings: Settings) -> UavLinkProtocol:
         return MavlinkAdapter(
             connection_url=settings.mavlink_connection_url,
             uav_id=settings.uav_id,
+            signing_key=settings.mavlink_signing_key,
         )
     return MockUavAdapter(
         uav_id=settings.uav_id,
@@ -76,6 +80,12 @@ def create_app(
             degraded_rtt_ms=cfg.link_degraded_rtt_ms,
             recovery_streak_required=cfg.link_recovery_streak,
         )
+        envelope = SafetyEnvelope(
+            home_lat=cfg.home_lat,
+            home_lon=cfg.home_lon,
+            max_radius_m=cfg.geofence_max_radius_m,
+            max_alt_m=cfg.geofence_max_alt_m,
+        )
         coord = C2Coordinator(
             uav_id=cfg.uav_id,
             adapter=uav_adapter,
@@ -84,13 +94,20 @@ def create_app(
             metrics=C2Metrics(),
             fault_injector=fault_injector or EwFaultInjector(),
             thresholds=thresholds,
+            safety_envelope=envelope,
             edge_buffer_max_frames=cfg.edge_buffer_max_frames,
             watchdog_interval_s=watchdog_interval_s,
         )
         app_instance.state.coordinator = coord
+        app_instance.state.api_keys = parse_api_keys(cfg.c2_api_keys)
         qgc_proxy: QgcMavlinkProxy | None = None
-        if cfg.uav_adapter == "mavlink" and adapter is None:
-            qgc_proxy = QgcMavlinkProxy()
+        if cfg.uav_adapter == "mavlink" and cfg.qgc_proxy_enabled and adapter is None:
+            qgc_proxy = QgcMavlinkProxy(
+                listen_port=cfg.qgc_proxy_port,
+                upstream_host=cfg.qgc_upstream_host,
+                upstream_port=cfg.qgc_upstream_port,
+                is_blackout=coord.is_blackout,
+            )
             await qgc_proxy.start()
         await coord.start()
         try:
@@ -102,10 +119,10 @@ def create_app(
 
     application = FastAPI(
         title="UAV C2 Telemetry & Link-Resilience Hub",
-        version="0.1.0",
+        version="0.2.0",
         description=(
             "Fault-tolerant UAV Command & Control platform demonstrating deterministic EW "
-            "link-loss FSM, edge store-and-forward replay, and ArduPilot SITL/MAVLink."
+            "link-loss FSM, edge store-and-forward replay, safety envelopes, and ArduPilot SITL."
         ),
         lifespan=lifespan,
     )
@@ -131,7 +148,6 @@ def create_app(
                 }
             )
             while True:
-                # Keep socket open; client pings/messages are ignored cleanly
                 await ws.receive_text()
         except WebSocketDisconnect:
             await coord.ws_hub.disconnect(ws)

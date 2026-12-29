@@ -7,18 +7,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system uavc2 \
+    && useradd --system --gid uavc2 --home /app uavc2
 
 COPY pyproject.toml README.md ./
 COPY src ./src
 COPY ui ./ui
 COPY scripts ./scripts
 
-RUN pip install --upgrade pip && pip install ".[mavlink]"
+RUN pip install --upgrade pip && pip install ".[mavlink]" \
+    && mkdir -p /app/data \
+    && chown -R uavc2:uavc2 /app
 
-RUN mkdir -p /app/data
+USER uavc2
 
-EXPOSE 8000
+EXPOSE 8000 5762
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
   CMD curl -fsS http://localhost:8000/api/v1/health || exit 1

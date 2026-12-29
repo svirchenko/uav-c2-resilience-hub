@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
@@ -83,6 +84,7 @@ class MockUavAdapter:
         self._flight_mode = "STABILIZE"
         self._waypoints: list[MissionWaypoint] = []
         self._wp_index = 0
+        self._session_id = uuid.uuid4().hex[:12]
         self._seq_id = 0
         self._running = False
         self._last_gcs_heartbeat: datetime = datetime.now(UTC)
@@ -111,13 +113,18 @@ class MockUavAdapter:
         self._target_alt_m = max(5.0, alt_m)
         self._flight_mode = "GUIDED"
 
-    async def upload_and_start_mission(self, waypoints: list[MissionWaypoint]) -> None:
+    async def upload_and_start_mission(
+        self,
+        waypoints: list[MissionWaypoint],
+        auto_start: bool = True,
+    ) -> None:
         self._waypoints = list(waypoints)
         self._wp_index = 0
-        self._armed = True
-        if self._alt_m < 5.0:
-            self._target_alt_m = waypoints[0].alt_m
-        self._flight_mode = "AUTO"
+        if auto_start:
+            self._armed = True
+            if self._alt_m < 5.0:
+                self._target_alt_m = waypoints[0].alt_m
+            self._flight_mode = "AUTO"
 
     async def return_to_launch(self) -> None:
         if self._armed or self._alt_m > 0.5:
@@ -200,6 +207,7 @@ class MockUavAdapter:
         self._seq_id += 1
         return TelemetryFrame(
             seq_id=self._seq_id,
+            session_id=self._session_id,
             timestamp_utc=now,
             uav_id=self._uav_id,
             lat=round(self._lat, 6),
@@ -211,6 +219,8 @@ class MockUavAdapter:
             flight_mode=self._flight_mode,
             armed=self._armed,
             replayed=False,
+            rssi_dbm=-62.0,
+            noise_dbm=-98.0,
         )
 
     async def stream_telemetry(self) -> AsyncIterator[TelemetryFrame]:

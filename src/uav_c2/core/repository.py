@@ -1,5 +1,6 @@
-"""Async SQLite repository with idempotent composite-key telemetry replay persistence."""
+"""Async SQLite repository with session-scoped idempotent telemetry replay persistence."""
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ class MissionRepository:
     def __init__(self, db_path: str) -> None:
         self._db_path = db_path
         self._conn: aiosqlite.Connection | None = None
+        self._write_lock = asyncio.Lock()
 
     async def initialize(self) -> None:
         if self._db_path != ":memory:":
@@ -23,6 +25,14 @@ class MissionRepository:
         self._conn = await aiosqlite.connect(self._db_path)
         self._conn.row_factory = aiosqlite.Row
         await self._conn.execute("PRAGMA journal_mode=WAL;")
+        await self._conn.execute("PRAGMA synchronous=NORMAL;")
+
+        # Migrate legacy telemetry_log lacking session_id column cleanly
+        async with self._conn.execute("PRAGMA table_info(telemetry_log)") as cur:
+            cols = {row["name"] for row in await cur.fetchall()}
+        if cols and "session_id" not in cols:
+            await self._conn.execute("DROP TABLE telemetry_log;")
+
         await self._conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS missions (
@@ -36,6 +46,7 @@ class MissionRepository:
 
             CREATE TABLE IF NOT EXISTS telemetry_log (
                 uav_id TEXT NOT NULL,
+                session_id TEXT NOT NULL DEFAULT 'default',
                 seq_id INTEGER NOT NULL,
                 timestamp_utc TEXT NOT NULL,
                 lat REAL NOT NULL,
@@ -47,7 +58,9 @@ class MissionRepository:
                 flight_mode TEXT NOT NULL,
                 armed INTEGER NOT NULL,
                 replayed INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (uav_id, seq_id)
+                rssi_dbm REAL,
+                noise_dbm REAL,
+                PRIMARY KEY (uav_id, session_id, seq_id)
             );
 
             CREATE TABLE IF NOT EXISTS link_incidents (
@@ -60,6 +73,9 @@ class MissionRepository:
                 packet_loss_pct REAL NOT NULL,
                 occurred_at TEXT NOT NULL
             );
+
+            CREATE INDEX IF NOT EXISTS idx_link_incidents_occurred_at
+                ON link_incidents (occurred_at DESC);
             """
         )
         await self._conn.commit()
@@ -79,50 +95,52 @@ class MissionRepository:
         mission_id = str(uuid.uuid4())
         now = datetime.now(UTC).isoformat()
         payload = json.dumps([wp.model_dump() for wp in waypoints])
-        await conn.execute(
-            """
-            INSERT INTO missions (id, uav_id, status, waypoints_json, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (mission_id, uav_id, status, payload, now, now),
-        )
-        await conn.commit()
+        async with self._write_lock:
+            await conn.execute(
+                """
+                INSERT INTO missions (id, uav_id, status, waypoints_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (mission_id, uav_id, status, payload, now, now),
+            )
+            await conn.commit()
         return mission_id
 
     async def record_incident(self, transition: StateTransition) -> str:
         conn = self._require_conn()
         inc_id = str(uuid.uuid4())
-        await conn.execute(
-            """
-            INSERT INTO link_incidents (
-                id, uav_id, from_state, to_state, reason,
-                heartbeat_age_s, packet_loss_pct, occurred_at
+        async with self._write_lock:
+            await conn.execute(
+                """
+                INSERT INTO link_incidents (
+                    id, uav_id, from_state, to_state, reason,
+                    heartbeat_age_s, packet_loss_pct, occurred_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    inc_id,
+                    transition.uav_id,
+                    transition.from_state.value,
+                    transition.to_state.value,
+                    transition.reason,
+                    transition.heartbeat_age_s,
+                    transition.packet_loss_pct,
+                    transition.occurred_at.isoformat(),
+                ),
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                inc_id,
-                transition.uav_id,
-                transition.from_state.value,
-                transition.to_state.value,
-                transition.reason,
-                transition.heartbeat_age_s,
-                transition.packet_loss_pct,
-                transition.occurred_at.isoformat(),
-            ),
-        )
-        await conn.commit()
+            await conn.commit()
         return inc_id
 
     async def bulk_insert_telemetry(self, frames: list[TelemetryFrame]) -> int:
-        """Idempotently insert frames using composite PK (uav_id, seq_id)."""
+        """Idempotently insert frames using composite PK (uav_id, session_id, seq_id)."""
         if not frames:
             return 0
         conn = self._require_conn()
-        before = conn.total_changes
         rows = [
             (
                 f.uav_id,
+                f.session_id,
                 f.seq_id,
                 f.timestamp_utc.isoformat(),
                 f.lat,
@@ -134,20 +152,25 @@ class MissionRepository:
                 f.flight_mode,
                 1 if f.armed else 0,
                 1 if f.replayed else 0,
+                f.rssi_dbm,
+                f.noise_dbm,
             )
             for f in frames
         ]
-        await conn.executemany(
-            """
-            INSERT OR IGNORE INTO telemetry_log
-                (uav_id, seq_id, timestamp_utc, lat, lon, alt_rel_m, groundspeed_ms,
-                 heading_deg, battery_pct, flight_mode, armed, replayed)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows,
-        )
-        await conn.commit()
-        return conn.total_changes - before
+        async with self._write_lock:
+            before = conn.total_changes
+            await conn.executemany(
+                """
+                INSERT OR IGNORE INTO telemetry_log
+                    (uav_id, session_id, seq_id, timestamp_utc, lat, lon, alt_rel_m,
+                     groundspeed_ms, heading_deg, battery_pct, flight_mode, armed,
+                     replayed, rssi_dbm, noise_dbm)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            await conn.commit()
+            return conn.total_changes - before
 
     async def list_incidents(self, limit: int = 50) -> list[dict[str, object]]:
         conn = self._require_conn()

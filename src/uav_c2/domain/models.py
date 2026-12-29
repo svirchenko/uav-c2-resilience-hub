@@ -23,6 +23,7 @@ class TelemetryFrame(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     seq_id: int = Field(ge=1)
+    session_id: str = Field(default="default", min_length=1)
     timestamp_utc: datetime
     uav_id: str = Field(min_length=1)
     lat: float = Field(ge=-90.0, le=90.0)
@@ -34,6 +35,9 @@ class TelemetryFrame(BaseModel):
     flight_mode: str = Field(min_length=1)
     armed: bool
     replayed: bool = False
+    rssi_dbm: float | None = None
+    noise_dbm: float | None = None
+    measured_rtt_ms: float | None = None
 
 
 class MissionWaypoint(BaseModel):
@@ -57,7 +61,7 @@ class MissionPlan(BaseModel):
 
 
 class FaultProfile(BaseModel):
-    """Programmable EW link impairment parameters."""
+    """Programmable EW link impairment parameters (Bernoulli or Gilbert-Elliott burst model)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -65,6 +69,10 @@ class FaultProfile(BaseModel):
     latency_ms: int = Field(default=0, ge=0, le=5000)
     jitter_ms: int = Field(default=0, ge=0, le=2000)
     blackout: bool = False
+    # Optional Gilbert-Elliott 2-state Markov burst-loss parameters (GOOD <-> BAD)
+    burst_enter_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    burst_exit_prob: float = Field(default=0.3, gt=0.0, le=1.0)
+    burst_loss_pct: float = Field(default=90.0, ge=0.0, le=100.0)
     expires_at: datetime | None = None
 
 
@@ -83,7 +91,7 @@ class StateTransition(BaseModel):
 
 
 class DeadReckoningPoint(BaseModel):
-    """Projected UAV position computed from last known velocity vector during LINK_LOST."""
+    """Projected UAV position and growing CEP uncertainty during LINK_LOST / FAILSAFE_RTL."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -92,6 +100,8 @@ class DeadReckoningPoint(BaseModel):
     elapsed_s: float
     heading_deg: float
     groundspeed_ms: float
+    cep_radius_m: float = Field(default=0.0, ge=0.0)
+    mode_assumption: str = Field(default="COURSE_HOLD")
 
 
 class CommandResult(BaseModel):
@@ -114,6 +124,8 @@ class C2Snapshot(BaseModel):
     heartbeat_age_s: float | None
     rolling_loss_pct: float
     last_rtt_ms: float
+    last_rssi_dbm: float | None = None
+    last_noise_dbm: float | None = None
     edge_buffer_depth: int
     total_replayed_frames: int
     total_dropped_frames: int

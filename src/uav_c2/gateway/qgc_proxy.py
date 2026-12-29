@@ -1,19 +1,25 @@
 """Lightweight MAVLink TCP proxy for QGroundControl that disables MAVFTP cleanly.
 
 Older ArduPilot SITL builds (e.g. radarku/ardupilot-sitl) suffer a thread stack overflow
-when QGroundControl Daily sends MAVLink2 FILE_TRANSFER_PROTOCOL (ID 110) requests.
+when QGroundControl sends MAVLink2 FILE_TRANSFER_PROTOCOL (ID 110) requests.
 This proxy:
 1. Clears MAV_PROTOCOL_CAPABILITY_FTP (bit 3 / 0x08) in AUTOPILOT_VERSION (ID 148)
    forwarded from SITL -> QGC so QGC immediately uses standard PARAM_REQUEST_LIST.
 2. Drops any FILE_TRANSFER_PROTOCOL (ID 110) packet from QGC -> SITL as a safety guard.
+3. Filters echoed GCS heartbeats (sysid != 1) and triggers 10Hz telemetry streams.
+4. Optionally gates QGC's GCS heartbeats during active EW blackout so QGC does not
+   inadvertently reset ArduPilot's onboard FS_GCS failsafe timer during blackout tests.
 """
 
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
+MAVLINK_MSG_ID_HEARTBEAT = 0
+MAVLINK_MSG_ID_REQUEST_DATA_STREAM = 66
 MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL = 110
 MAVLINK_MSG_ID_AUTOPILOT_VERSION = 148
 MAV_PROTOCOL_CAPABILITY_FTP = 8
@@ -28,11 +34,13 @@ class QgcMavlinkProxy:
         listen_port: int = 5762,
         upstream_host: str = "sitl",
         upstream_port: int = 5762,
+        is_blackout: Callable[[], bool] | None = None,
     ) -> None:
         self._listen_host = listen_host
         self._listen_port = listen_port
         self._upstream_host = upstream_host
         self._upstream_port = upstream_port
+        self._is_blackout = is_blackout or (lambda: False)
         self._server: asyncio.AbstractServer | None = None
 
     async def start(self) -> None:
@@ -85,10 +93,8 @@ class QgcMavlinkProxy:
             try:
                 while data := await up_reader.read(4096):
                     out = bytearray()
-                    for byte in data:
-                        msg = parser.parse_char(bytes((byte,)))
-                        if msg is None:
-                            continue
+                    messages = parser.parse_buffer(data) or []
+                    for msg in messages:
                         msg_id = msg.get_msgId()
                         src_sys = msg.get_srcSystem()
                         # Ignore echoed GCS heartbeats (sysid 255) so QGC only sees UAV sysid 1
@@ -114,7 +120,7 @@ class QgcMavlinkProxy:
                             }
                             logger.info("QGC proxy 10s forwarded to QGC: %s", top)
                             sent_counts.clear()
-                        if msg_id == 0:
+                        if msg_id == MAVLINK_MSG_ID_HEARTBEAT:
                             hb_count += 1
                             if hb_count in (1, 4, 8):
                                 req_enc = mavlink2.MAVLink(None, srcSystem=254, srcComponent=190)
@@ -186,20 +192,22 @@ class QgcMavlinkProxy:
             try:
                 while data := await client_reader.read(4096):
                     out = bytearray()
-                    for byte in data:
-                        msg = parser.parse_char(bytes((byte,)))
-                        if msg is None:
-                            continue
-                        if msg.get_msgId() == MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL:
+                    messages = parser.parse_buffer(data) or []
+                    for msg in messages:
+                        msg_id = msg.get_msgId()
+                        if msg_id == MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL:
                             dropped_ftp += 1
                             if dropped_ftp == 1:
                                 logger.info("Filtered MAVLink FILE_TRANSFER_PROTOCOL from QGC")
                             continue
-                        if msg.get_msgId() == 66 and (
+                        if msg_id == MAVLINK_MSG_ID_REQUEST_DATA_STREAM and (
                             getattr(msg, "start_stop", 1) == 0
                             or getattr(msg, "req_message_rate", 1) == 0
                         ):
                             logger.info("Ignored QGC REQUEST_DATA_STREAM stop/zero-rate")
+                            continue
+                        # Gate QGC GCS heartbeats during EW blackout so ArduPilot FS_GCS triggers
+                        if msg_id == MAVLINK_MSG_ID_HEARTBEAT and self._is_blackout():
                             continue
                         buf = msg.get_msgbuf()
                         if buf:
