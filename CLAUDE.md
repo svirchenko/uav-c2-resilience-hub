@@ -24,3 +24,7 @@ pytest -v --cov=uav_c2
 - Python 3.12+ native type syntax (`list[str]`, `X | None`, `collections.abc.AsyncIterator`).
 - Keep functions small and single-purpose; avoid hidden mutable global state.
 - Update relevant ADRs in `docs/` whenever changing link-timeout thresholds, buffering policies, or protocol contracts.
+
+## Git & Commit Conventions
+- Every commit MUST follow **Conventional Commits** (`<type>(<scope>): <short imperative summary>`), e.g., `feat(c2): ...`, `fix(mavlink): ...`, `docs(arch): ...`, `chore(repo): ...`.
+- Keep commits atomic and verify the local git author is `Serhii Virchenko <servirchenko@gmail.com>` before pushing.
