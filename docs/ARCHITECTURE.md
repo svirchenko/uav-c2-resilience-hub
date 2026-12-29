@@ -270,14 +270,13 @@ erDiagram
 
 ---
 
-## 8. Scope Boundaries & Production-Readiness Gaps (Out of Scope for v1)
+## 8. Scope Boundaries & Production-Readiness Gaps (Out of Scope for v2)
 
-This repository is a **reference architecture and local simulation hub**, not a drop-in combat/field-ready C2 deployment. The following real-world production concerns are intentionally out of scope for v1:
+This repository is a **reference architecture and local simulation hub**, not a drop-in combat/field-ready C2 deployment. Recent hardening added **session-scoped idempotent replay**, **`COMMAND_ACK` / `MISSION_ACK` validation**, **`TIMESYNC` RTT & `RADIO_STATUS` RSSI/noise telemetry**, **Gilbert-Elliott burst EW modeling**, **pre-upload `SafetyEnvelope` geofencing**, **CEP + `FAILSAFE_RTL` home-vector dead-reckoning**, **optional MAVLink v2 signing**, and **optional API Key RBAC**. The following field-production concerns remain intentionally out of scope:
 
-| Area | Current v1 Implementation | What Is Needed for Real-World / Field Production |
+| Area | Current v2 Implementation | What Is Needed for Real-World / Field Production |
 | :--- | :--- | :--- |
-| **Edge Store-and-Forward Location** | `TelemetryRingBuffer` runs in-memory inside `c2-core` behind the simulated `EwFaultInjector`. | Must run **physically on the UAV's onboard companion computer** (backed by persistent storage such as SQLite/WAL or flash ring buffer) and sync over a reliable transport (e.g. gRPC/QUIC) after RF recovery; otherwise real air-link blackouts drop packets before the GCS ever sees them. |
-| **Real RF & Link Quality Telemetry** | `LinkStateMachine` tracks heartbeat age and simulated loss/RTT; `last_rtt_ms` reads `0.0` in SITL MAVLink mode. | Wire real MAVLink `TIMESYNC`/`PING` RTT probes and `RADIO_STATUS` (`rssi`, `remrssi`, `noise`, `rxerrors`) from physical datalink modems. |
-| **Transport Security & Multi-Link Failover** | Single unauthenticated TCP/UDP MAVLink connection; unauthenticated REST/WebSocket/Grafana endpoints. | Enable **MAVLink v2 message signing**, encrypted tunnels (mTLS / WireGuard), redundant multi-link failover (RF + LTE/5G + Satcom bonding), and OIDC/RBAC auth on C2 APIs and dashboards. |
-| **Command ACK & Parameter Verification** | `MavlinkAdapter` sends `ARM`, `TAKEOFF`, `RTL`, and `FS_GCS_ENABLE=1` without verifying `COMMAND_ACK` or reading back `FS_GCS_TIMEOUT`. | Await and validate `COMMAND_ACK` (`MAV_RESULT_ACCEPTED`) with bounded retries, and read back `PARAM_VALUE` for `FS_GCS_ENABLE` / `FS_GCS_TIMEOUT` so the GCS FSM threshold (`10s`) is guaranteed to match the flight controller. |
-| **High-Availability Storage & Fleet Scale** | Single-node `SQLite WAL` and single-UAV coordinator loop. | Migrate to HA **PostgreSQL / TimescaleDB** + durable message broker (NATS/Kafka) for multi-operator C2 and multi-UAV fleet deconfliction. |
+| **Edge Store-and-Forward Process Boundary** | `TelemetryRingBuffer` runs in-memory inside `c2-core` behind `EwFaultInjector`. | Run durable SQLite/flash ring buffering **physically on the UAV's onboard companion computer** (`edge-agent`) syncing over gRPC/QUIC after real RF recovery; otherwise real air-link blackouts drop packets before the GCS receives them. |
+| **Multi-Link Failover & Encrypted Transport** | Single TCP/UDP MAVLink 2 connection with optional MAVLink v2 message signing and API Key RBAC. | Add redundant multi-link bonding/failover (RF + LTE/5G + Satcom), mutual TLS / WireGuard tunnels, and OIDC/SSO enterprise identity on APIs, WebSockets, and Grafana. |
+| **Offline Map Tiles & 3D Terrain** | Public OpenStreetMap tile CDN in 2D Leaflet (`milsymbol` / DEM not bundled). | Self-hosted offline MBTiles / satellite server + 3D terrain (CesiumJS / MapLibre GL) and NATO APP-6 / MIL-STD-2525 symbology. |
+| **High-Availability Storage & Fleet Scale** | Single-node `SQLite WAL` and single-UAV coordinator loop. | Migrate to HA **PostgreSQL / TimescaleDB** + durable message broker (NATS/Kafka) and a `FleetManager` keyed by `sysid` for multi-operator, multi-UAV C2. |

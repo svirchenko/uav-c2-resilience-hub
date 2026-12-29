@@ -1,6 +1,6 @@
 # Local Development, Demo & Troubleshooting Guide
 
-## 1. Windows (`C:\WORK\AI\miltech`) Setup — Free Docker Engine in WSL2 Ubuntu
+## 1. Windows Setup — Free Docker Engine in WSL2 Ubuntu
 
 No paid Docker Desktop license is needed. You can run the full stack (**ArduPilot Copter SITL + C2 Core + Prometheus + Grafana**) using the free open-source Docker Engine directly inside WSL2 Ubuntu.
 
@@ -19,12 +19,12 @@ wsl -d Ubuntu -u root -- update-alternatives --set ip6tables /usr/sbin/ip6tables
    ```powershell
    wsl -d Ubuntu -u root -- dockerd
    ```
-2. In another PowerShell terminal, clone/prepare `.env` and launch all 4 services (`sitl`, `c2-core`, `prometheus`, `grafana`):
+2. In another PowerShell terminal, prepare `.env` in your cloned repository folder and launch all 4 services (`sitl`, `c2-core`, `prometheus`, `grafana`):
    ```powershell
-   cd C:\WORK\AI\miltech
+   cd <path-to-uav-c2-resilience-hub>
    copy .env.example .env
 
-   wsl -d Ubuntu -u root -- docker compose --project-directory /mnt/c/WORK/AI/miltech up --build -d
+   wsl -d Ubuntu -u root -- docker compose --project-directory /mnt/c/<path-to-uav-c2-resilience-hub> up --build -d
    ```
 
 ### Service Endpoints
@@ -45,19 +45,20 @@ wsl -d Ubuntu -u root -- update-alternatives --set ip6tables /usr/sbin/ip6tables
 3. QGC and the C2 Web UI (`http://localhost:8000`) now control and observe the exact same live ArduPilot Copter and waypoints simultaneously!
 
 ### Day-to-Day Management Commands
-```powershell
+```bash
 # Check container status
-wsl -d Ubuntu -u root -- docker compose --project-directory /mnt/c/WORK/AI/miltech ps
+docker compose ps
 
 # Tail logs
-wsl -d Ubuntu -u root -- docker compose --project-directory /mnt/c/WORK/AI/miltech logs -f c2-core
+docker compose logs -f c2-core
 
 # Reset ArduPilot SITL (fresh 100% battery & home state)
-wsl -d Ubuntu -u root -- docker compose --project-directory /mnt/c/WORK/AI/miltech restart sitl
+docker compose restart sitl
 
 # Stop all services
-wsl -d Ubuntu -u root -- docker compose --project-directory /mnt/c/WORK/AI/miltech down
+docker compose down
 ```
+*(From Windows PowerShell without Docker Desktop, prefix any command with `wsl -d Ubuntu -u root -- docker compose --project-directory /mnt/c/<repo-path> ...`.)*
 
 ---
 
