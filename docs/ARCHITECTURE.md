@@ -20,28 +20,37 @@ Highlights the overall system boundary, human users (**UAV Operator**, **SRE / E
 <summary>View Mermaid Source — C4 System Context (Architecture-as-Code: <code>docs/diagrams/c4-system-context.mmd</code>)</summary>
 
 ```mermaid
-flowchart TB
+flowchart LR
     classDef person fill:#08427B,stroke:#052E56,color:#FFFFFF,rx:10,ry:10
     classDef system fill:#1168BD,stroke:#0B4884,color:#FFFFFF,rx:8,ry:8
     classDef external fill:#6B7280,stroke:#4B5563,color:#FFFFFF,rx:8,ry:8
 
-    operator["<b>UAV Operator</b><br/><i>[Person]</i><br/>Plans waypoint missions, commands takeoff/RTL,<br/>triggers EW faults & monitors link health"]:::person
-    sre["<b>SRE / Engineer</b><br/><i>[Person]</i><br/>Monitors telemetry latency, packet loss,<br/>edge buffer depth & link incidents"]:::person
+    subgraph users["Users"]
+        direction TB
+        operator["<b>UAV Operator</b><br/><i>[Person]</i><br/>Plans missions, triggers EW<br/>faults & monitors link health"]:::person
+        sre["<b>SRE / Engineer</b><br/><i>[Person]</i><br/>Monitors latency, loss,<br/>buffer depth & incidents"]:::person
+    end
 
-    c2_hub["<b>UAV C2 Telemetry & Link-Resilience Hub</b><br/><i>[Software System]</i><br/>FastAPI C2 backend, deterministic Link-Resilience FSM,<br/>EW fault injector, edge replay & Leaflet map UI"]:::system
+    c2_hub["<b>UAV C2 Telemetry &<br/>Link-Resilience Hub</b><br/><i>[Software System]</i><br/>FastAPI C2, Link-Resilience FSM,<br/>Safety Envelope, EW Simulator,<br/>Edge Replay & Leaflet Map UI"]:::system
 
-    ardupilot["<b>ArduPilot Copter SITL / Autopilot</b><br/><i>[External System]</i><br/>Executes GUIDED, AUTO & onboard<br/>FS_GCS_ENABLE=1 autonomous RTL"]:::external
-    qgc["<b>QGroundControl v4.4 Stable</b><br/><i>[External Desktop GCS — Optional]</i><br/>3D HUD, autopilot params & synced waypoints"]:::external
-    observability["<b>Prometheus & Grafana</b><br/><i>[External System]</i><br/>1s time-series scraping & live<br/>UAV C2 link-resilience dashboards"]:::external
-    osm["<b>OpenStreetMap Tile CDN</b><br/><i>[External System]</i><br/>Serves tactical map background tiles"]:::external
+    subgraph externals["External Systems & Desktop GCS"]
+        direction TB
+        ardupilot["<b>ArduPilot Copter SITL</b><br/><i>[External System]</i><br/>GUIDED / AUTO / onboard<br/>FS_GCS_ENABLE=1 RTL"]:::external
+        qgc["<b>QGroundControl v4.4</b><br/><i>[Desktop GCS — Optional]</i><br/>3D HUD, autopilot params<br/>& synced waypoints"]:::external
+        observability["<b>Prometheus & Grafana</b><br/><i>[Observability Stack]</i><br/>1s scraping & 8-panel<br/>link-resilience dashboard"]:::external
+        osm["<b>OpenStreetMap CDN</b><br/><i>[External System]</i><br/>Tactical map background tiles"]:::external
+    end
 
-    operator -->|"Commands missions, EW faults & map<br/>[HTTP :8000 / WS 10Hz]"| c2_hub
-    operator -->|"Optional 3D HUD & ground-truth GCS<br/>[Desktop App]"| qgc
-    qgc <-->|"Parallel MAVLink2 via QgcMavlinkProxy<br/>[MAVLink TCP :5762]"| c2_hub
-    sre -->|"Views live dashboards & PromQL<br/>[HTTP :3000 / :9090]"| observability
-    c2_hub <-->|"Flight commands, heartbeats & telemetry<br/>[MAVLink TCP :5760]"| ardupilot
-    observability -->|"Scrapes /metrics every 1s<br/>[HTTP GET :8000]"| c2_hub
-    c2_hub -->|"Loads map tiles in browser UI<br/>[HTTPS :443]"| osm
+    operator -->|"Missions, EW & live HUD<br/>[HTTP :8000 / WS 10Hz]"| c2_hub
+    operator -.->|"Optional 3D HUD<br/>[Desktop App]"| qgc
+    sre -->|"Dashboards & PromQL<br/>[HTTP :3000 / :9090]"| observability
+    c2_hub <-->|"Commands & 10Hz telemetry<br/>[MAVLink 2 TCP :5760]"| ardupilot
+    c2_hub <-->|"Parallel GCS proxy<br/>[MAVLink 2 TCP :5762]"| qgc
+    observability -->|"Scrapes /metrics (1s)<br/>[HTTP GET :8000]"| c2_hub
+    c2_hub -->|"Map tiles in browser<br/>[HTTPS :443]"| osm
+
+    style users fill:transparent,stroke:none
+    style externals fill:transparent,stroke:none
 ```
 
 </details>

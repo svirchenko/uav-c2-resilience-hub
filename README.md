@@ -37,22 +37,22 @@ Built with **Python 3.12**, **FastAPI**, **ArduPilot SITL / MAVLink 2**, **QGrou
 
 ---
 
-## High-Level Architecture
+## High-Level Architecture (C4)
 
-```mermaid
-flowchart LR
-    SITL["ArduPilot Copter SITL\n(or MockUavAdapter)"] <-->|"MAVLink 2 TCP 5760"| EW["EW Fault Injector\n(Markov Burst / Latency / Blackout)"]
-    EW <-->|"Impaired Link"| GW["Gateway & RingBuffer\n(Edge Store-and-Forward)"]
-    GW <-->|"Telemetry & Commands"| COORD["C2Coordinator\n(FastAPI + SafetyEnvelope + RBAC)"]
-    COORD <--> FSM["LinkStateMachine\n(Hysteresis + CEP Dead-Reckoning)"]
-    COORD --> DB["SQLite WAL\n(Session-Scoped Telemetry + Incidents)"]
-    COORD --> PROM["Prometheus\n(:9090 /metrics)"]
-    PROM --> GRAF["Grafana Dashboard\n(:3000 Live Telemetry & EW)"]
-    COORD -->|"10Hz WebSocket"| UI["Leaflet Tactical Map UI\n(HUD + CEP + EW Controls)"]
-    COORD <-->|"MAVLink 2 Proxy :5762"| QGC["QGroundControl v4.4\n(Optional Desktop GCS)"]
-```
+### System Context (C4 Level 1)
 
-For **C4 System Context & Container diagrams**, **FSM state diagrams**, **EW jamming sequence diagrams**, **database ER schema**, and **v1-to-production gap analysis**, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+![C4 Level 1 — System Context Diagram](docs/diagrams/c4-system-context.png)
+
+<details>
+<summary><strong>View C4 Level 2 — Container Diagram (Docker services, databases, ports &amp; protocols)</strong></summary>
+
+<br/>
+
+![C4 Level 2 — Container Diagram](docs/diagrams/c4-container.png)
+
+</details>
+
+For Mermaid architecture-as-code sources, **FSM state diagrams**, **EW jamming sequence diagrams**, **Python class architecture**, **SQLite ER schema**, and **v2-to-production gap analysis**, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
