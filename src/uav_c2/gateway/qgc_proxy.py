@@ -91,7 +91,7 @@ class QgcMavlinkProxy:
                             continue
                         msg_id = msg.get_msgId()
                         src_sys = msg.get_srcSystem()
-                        # Ignore echoed GCS heartbeats (sysid 255 from c2-core) so QGC only sees UAV sysid 1
+                        # Ignore echoed GCS heartbeats (sysid 255) so QGC only sees UAV sysid 1
                         if src_sys != 1:
                             continue
                         mtype = msg.get_type()
@@ -99,10 +99,18 @@ class QgcMavlinkProxy:
                         now = asyncio.get_running_loop().time()
                         if now - last_stat >= 10.0:
                             last_stat = now
+                            tracked = (
+                                "HEARTBEAT",
+                                "GLOBAL_POSITION_INT",
+                                "GPS_RAW_INT",
+                                "ATTITUDE",
+                                "VFR_HUD",
+                                "PARAM_VALUE",
+                            )
                             top = {
                                 k: sent_counts[k]
                                 for k in sorted(sent_counts)
-                                if k in ("HEARTBEAT", "GLOBAL_POSITION_INT", "GPS_RAW_INT", "ATTITUDE", "VFR_HUD", "PARAM_VALUE")
+                                if k in tracked
                             }
                             logger.info("QGC proxy 10s forwarded to QGC: %s", top)
                             sent_counts.clear()
@@ -120,7 +128,9 @@ class QgcMavlinkProxy:
                                 up_writer.write(req_msg.pack(req_enc))
                                 await up_writer.drain()
                                 if hb_count == 1:
-                                    logger.info("Sent REQUEST_DATA_STREAM(10Hz) to SITL sys=1 for QGC")
+                                    logger.info(
+                                        "Sent REQUEST_DATA_STREAM(10Hz) to SITL sys=1 for QGC"
+                                    )
                         if msg_id == 33 and not logged_pos:
                             logged_pos = True
                             logger.info(
