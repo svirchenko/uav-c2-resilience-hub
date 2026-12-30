@@ -1,0 +1,89 @@
+# Edge Companion Agent Override — Process-Separated C++20 edge-agent + mTLS + Isolated Networks.
+# Prerequisites:
+#   bash scripts/gen_dev_certs.sh certs
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.edge.yml up --build -d
+
+services:
+  sitl:
+    # Isolated onto airframe_net: unreachable from ground c2-core; talks ONLY to edge-agent.
+    networks:
+      - airframe_net
+
+  edge-agent:
+    build:
+      context: .
+      dockerfile: edge-agent/Dockerfile
+    networks:
+      - airframe_net
+      - rf_link_net
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - "${EDGE_METRICS_PORT:-9101}:9101"
+    environment:
+      - EDGE_UAV_ID=${UAV_ID:-uav-alpha-01}
+      - EDGE_MAVLINK_HOST=sitl
+      - EDGE_MAVLINK_PORT=5760
+      - EDGE_GRPC_TARGET=c2-core:50051
+      - EDGE_DB_PATH=/var/lib/edge-agent/pending.db
+      - EDGE_METRICS_HOST=0.0.0.0
+      - EDGE_METRICS_PORT=9101
+      - EDGE_TLS_CA=/certs/ca.crt
+      - EDGE_TLS_CERT=/certs/client.crt
+      - EDGE_TLS_KEY=/certs/client.key
+      - EDGE_GRPC_INSECURE=${EDGE_GRPC_INSECURE:-false}
+      - EDGE_HEARTBEAT_TIMEOUT_MS=${EDGE_HEARTBEAT_TIMEOUT_MS:-2500}
+      - EDGE_MAX_BUFFER_FRAMES=${EDGE_MAX_BUFFER_FRAMES:-2000}
+      - EDGE_MAX_BUFFER_BYTES=${EDGE_MAX_BUFFER_BYTES:-4194304}
+    volumes:
+      - edge_data:/var/lib/edge-agent
+      - ./certs:/certs:ro
+    depends_on:
+      - sitl
+      - c2-core
+    restart: unless-stopped
+
+  c2-core:
+    networks:
+      - rf_link_net
+    ports:
+      - "${C2_PORT:-8000}:8000"
+      - "${EDGE_GRPC_PORT:-50051}:50051"
+    environment:
+      - UAV_ADAPTER=grpc_edge
+      - UAV_ID=${UAV_ID:-uav-alpha-01}
+      - EDGE_GRPC_BIND=0.0.0.0:50051
+      - EDGE_GRPC_TLS_CA=/certs/ca.crt
+      - EDGE_GRPC_TLS_CERT=/certs/server.crt
+      - EDGE_GRPC_TLS_KEY=/certs/server.key
+      - EDGE_GRPC_INSECURE=${EDGE_GRPC_INSECURE:-false}
+      - QGC_PROXY_ENABLED=false
+      - HOME_LAT=${HOME_LAT:-50.4501}
+      - HOME_LON=${HOME_LON:-30.5234}
+      - DB_PATH=/app/data/uav_c2.db
+    volumes:
+      - c2_data:/app/data
+      - ./certs:/certs:ro
+    depends_on: []
+
+  prometheus:
+    networks:
+      - rf_link_net
+    depends_on:
+      - c2-core
+      - edge-agent
+
+  grafana:
+    networks:
+      - rf_link_net
+
+networks:
+  airframe_net:
+    driver: bridge
+    internal: true
+  rf_link_net:
+    driver: bridge
+
+volumes:
+  edge_data:

@@ -7,3 +7,8 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["c2-core:8000"]
+
+  - job_name: uav-edge-agent
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["edge-agent:9101"]

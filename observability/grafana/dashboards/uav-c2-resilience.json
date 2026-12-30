@@ -4,7 +4,7 @@
   "tags": ["uav", "c2", "mavlink", "ew"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "2s",
   "time": { "from": "now-5m", "to": "now" },
   "panels": [
@@ -137,6 +137,32 @@
         { "expr": "uav_edge_buffer_depth", "legendFormat": "Buffered Frames" },
         { "expr": "uav_link_incidents_total", "legendFormat": "Incidents -> {{to_state}}" }
       ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Edge SQLite Buffer Depth",
+      "gridPos": { "x": 0, "y": 20, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "edge_store_depth", "legendFormat": "SQLite WAL Pending Frames" },
+        { "expr": "edge_replayed_total", "legendFormat": "Replayed Total" },
+        { "expr": "edge_evicted_total", "legendFormat": "Evicted Total" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" } }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Edge Agent RSS & Reconnects",
+      "gridPos": { "x": 12, "y": 20, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "edge_rss_bytes / 1048576", "legendFormat": "Edge Agent RSS (MiB)" },
+        { "expr": "edge_grpc_reconnects_total", "legendFormat": "gRPC Reconnects" },
+        { "expr": "edge_uplink_connected", "legendFormat": "Uplink Connected (0/1)" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" } }
     }
   ]
 }
