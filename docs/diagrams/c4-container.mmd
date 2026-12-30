@@ -1,40 +1,60 @@
 flowchart TB
     classDef person fill:#08427B,stroke:#052E56,color:#FFFFFF,rx:10,ry:10
     classDef container fill:#438DD5,stroke:#2E6295,color:#FFFFFF,rx:8,ry:8
+    classDef edge fill:#0F766E,stroke:#115E59,color:#FFFFFF,rx:8,ry:8
     classDef db fill:#438DD5,stroke:#2E6295,color:#FFFFFF
+    classDef edgedb fill:#0F766E,stroke:#115E59,color:#FFFFFF
     classDef external fill:#6B7280,stroke:#4B5563,color:#FFFFFF,rx:8,ry:8
 
     operator["<b>UAV Operator</b><br/><i>[Person]</i><br/>Controls missions & EW faults"]:::person
     sre["<b>SRE / Engineer</b><br/><i>[Person]</i><br/>Monitors dashboards & metrics"]:::person
 
-    subgraph stack["UAV C2 Full Stack — docker-compose.yml (Docker Bridge Network)"]
+    subgraph stack["UAV C2 Full Stack — Distributed Edge-to-GCS Architecture (v3)"]
         direction TB
-        ui["<b>Leaflet Tactical Map UI</b><br/><i>[Container: Browser SPA — HTML / JS / Leaflet]</i><br/>Rotating quadcopter icon, waypoints,<br/>dead-reckoning line, HUD & EW controls"]:::container
 
-        c2_core["<b>C2 Core Service</b><br/><i>[Container: Python 3.12 / FastAPI / AsyncIO]</i><br/>REST API (:8000), 10Hz WS Hub, LinkStateMachine,<br/>EwFaultInjector, TelemetryRingBuffer, MavlinkAdapter"]:::container
+        subgraph airframe["Onboard Airframe Segment (airframe_net — Isolated from Ground)"]
+            direction LR
+            sitl["<b>ArduPilot Copter SITL</b><br/><i>[Container: radarku/ardupilot-sitl]</i><br/>Autopilot with onboard<br/>FS_GCS_ENABLE=1 RTL failsafe"]:::edge
 
-        sqlite[("<b>C2 State Database</b><br/><i>[SQLite WAL Volume: /app/data/uav_c2.db]</i><br/>missions, telemetry_log (uav_id, seq_id),<br/>link_incidents")]:::db
+            edge_agent["<b>Edge Companion Agent</b><br/><i>[Container: C++20 / Companion Computer<br/>e.g., Raspberry Pi / NVIDIA Jetson]</i><br/>MAVLink 2 TCP Client, Outbound gRPC/mTLS,<br/>GcsHeartbeat Watchdog, SignedConfigVerifier,<br/>HTTP :9101 /healthz + /metrics"]:::edge
 
-        sitl["<b>ArduPilot Copter SITL</b><br/><i>[Container: radarku/ardupilot-sitl]</i><br/>ArduCopter flight simulator with onboard<br/>FS_GCS_ENABLE=1 RTL failsafe"]:::container
+            edge_sqlite[("<b>Onboard SQLite WAL DB</b><br/><i>[Disk Volume: /var/lib/edge-agent/pending.db]</i><br/>Crash-safe store-and-forward queue:<br/>pending_frames (session_id, seq_id, payload)")]:::edgedb
+        end
 
-        prometheus["<b>Prometheus</b><br/><i>[Container: prom/prometheus]</i><br/>1s scrape of c2-core:8000/metrics<br/>(24h TSDB retention)"]:::container
+        subgraph ground["Ground Control Station Segment (rf_link_net)"]
+            direction TB
+            ui["<b>Leaflet Tactical Map UI</b><br/><i>[Container: Browser SPA — HTML / JS / Leaflet]</i><br/>Rotating quadcopter icon, waypoints,<br/>dead-reckoning + CEP ring, HUD & EW controls"]:::container
 
-        grafana["<b>Grafana</b><br/><i>[Container: grafana/grafana]</i><br/>Pre-provisioned 8-panel UAV C2<br/>Link-Resilience dashboard"]:::container
+            c2_core["<b>C2 Core Service</b><br/><i>[Container: Python 3.12 / FastAPI / AsyncIO]</i><br/>REST API (:8000), 10Hz WS Hub, LinkStateMachine,<br/>SafetyEnvelope, GrpcEdgeAdapter (:50051 mTLS)<br/>(also supports direct mavlink / mock modes)"]:::container
+
+            sqlite[("<b>Ground C2 State Database</b><br/><i>[SQLite WAL Volume: /app/data/uav_c2.db]</i><br/>missions, telemetry_log (uav_id, session_id, seq_id),<br/>link_incidents")]:::db
+
+            prometheus["<b>Prometheus</b><br/><i>[Container: prom/prometheus]</i><br/>1s scrape of c2-core:8000 & edge-agent:9101"]:::container
+
+            grafana["<b>Grafana</b><br/><i>[Container: grafana/grafana]</i><br/>Pre-provisioned 10-panel UAV C2 +<br/>Edge Companion observability dashboard"]:::container
+        end
     end
 
     osm["<b>OpenStreetMap Tile CDN</b><br/><i>[External System]</i><br/>Map background tiles"]:::external
-    qgc["<b>QGroundControl v4.4 Stable</b><br/><i>[External Desktop GCS — Optional]</i><br/>3D HUD, autopilot params & synced waypoints"]:::external
+    qgc["<b>QGroundControl v4.4 Stable</b><br/><i>[External Desktop GCS — v2 direct mode]</i><br/>3D HUD, autopilot params & synced waypoints"]:::external
 
     operator -->|"Operates map & controls<br/>[HTTP :8000]"| ui
     ui -->|"Fetches map tiles<br/>[HTTPS :443]"| osm
     ui -->|"Mission & EW Commands (/api/v1/*)<br/>[HTTP REST :8000]"| c2_core
     c2_core -->|"10Hz Live Telemetry & Link Events<br/>[WebSocket ws://:8000/ws/telemetry]"| ui
-    c2_core -->|"Persists missions, telemetry & incidents<br/>[SQLite WAL File I/O]"| sqlite
-    c2_core <-->|"Mission handshake, commands & 10Hz telemetry<br/>[MAVLink TCP :5760]"| sitl
-    qgc <-->|"Parallel GCS via QgcMavlinkProxy<br/>[MAVLink2 TCP :5762 -> sitl:5762]"| c2_core
+    c2_core -->|"Idempotent persistence (INSERT OR IGNORE)<br/>[SQLite WAL File I/O]"| sqlite
+
+    sitl <-->|"Onboard commands & 10Hz telemetry<br/>[MAVLink 2 TCP :5760 on airframe_net]"| edge_agent
+    edge_agent -->|"Durable outbox buffering & AckTelemetryUpTo delete<br/>[SQLite WAL Disk I/O]"| edge_sqlite
+    edge_agent <-->|"Outbound TelemetryBatch, Commands, GcsHeartbeat & OTA<br/>[gRPC/Protobuf + mTLS :50051 on rf_link_net + tc netem]"| c2_core
+
+    qgc <-.->|"Optional parallel GCS (mavlink mode)<br/>[MAVLink 2 TCP :5762]"| c2_core
     prometheus -->|"Scrapes uav_* metrics (1s)<br/>[HTTP GET :8000/metrics]"| c2_core
+    prometheus -->|"Scrapes edge_* metrics (1s)<br/>[HTTP GET :9101/metrics]"| edge_agent
     grafana -->|"Queries time-series<br/>[PromQL HTTP :9090]"| prometheus
     sre -->|"Views live dashboards<br/>[HTTP :3000]"| grafana
     sre -->|"Ad-hoc PromQL queries<br/>[HTTP :9090]"| prometheus
 
     style stack fill:#F8FAFC,stroke:#64748B,stroke-dasharray: 6 4,color:#0F172A
+    style airframe fill:#ECFDF5,stroke:#0F766E,stroke-dasharray: 4 3,color:#064E3B
+    style ground fill:#EFF6FF,stroke:#2563EB,stroke-dasharray: 4 3,color:#1E3A8A

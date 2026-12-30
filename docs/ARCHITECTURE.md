@@ -1,10 +1,15 @@
 # System Architecture — `uav-c2-resilience-hub`
 
-## 1. Design Principles
+## 1. Architectural Style & Design Principles
 
-1. **Pure, Clock-Injected Domain Layer (`src/uav_c2/domain/`):** Zero I/O, zero wall-clock reads inside the link state machine or ring buffer. Every threshold and timeout is tested deterministically in milliseconds.
-2. **Hexagonal Ports & Adapters (`src/uav_c2/gateway/`):** `C2Coordinator` communicates solely via `UavLinkProtocol`, making `MockUavAdapter` and real ArduPilot `MavlinkAdapter` drop-in interchangeable.
-3. **Graceful Degradation Under EW:** Rather than silently freezing the UI or crashing on link loss, C2 explicitly models `DEGRADED`, `LINK_LOST`, `FAILSAFE_RTL`, and `RECOVERED`, projects dead-reckoning coordinates, blocks unsafe command transmission during blackout, and reconciles buffered telemetry idempotently on reconnect.
+`uav-c2-resilience-hub` implements a **2-Node Distributed Edge-to-GCS (Edge-Hub) Architecture** with strict **Hexagonal (Ports & Adapters)** boundaries inside both nodes:
+
+- **Onboard Edge Node (`edge-agent/`, Modern C++20):** Simulates an onboard **Companion Computer** (e.g., Raspberry Pi / NVIDIA Jetson) physically mounted on the UAV, wired directly to ArduPilot (`airframe_net`). Persists unacknowledged telemetry on disk in a local **crash-safe SQLite WAL database** (`pending_frames`) — **not in volatile RAM** — so flight logs survive both real RF blackouts and companion-computer power cycles.
+- **Ground Control Station Node (`src/uav_c2/`, Python 3.12 / FastAPI):** Modular hexagonal monolith running REST/WebSocket C2 APIs, the deterministic Link-Resilience FSM, Safety Envelope validation, ground-side SQLite WAL persistence, and the Leaflet tactical map UI.
+- **Core Design Principles:**
+  1. **Pure, Clock-Injected Domain Layers (`src/uav_c2/domain/` & `edge-agent/src/domain/`):** Zero I/O, zero wall-clock reads inside FSM, backoff, store-eviction policy, or HMAC-SHA256 OTA config verification. Every threshold and timeout is tested deterministically in milliseconds (`pytest` + GoogleTest under `ASan + UBSan`).
+  2. **Hexagonal Ports & Adapters (`src/uav_c2/gateway/`):** `C2Coordinator` communicates solely via `UavLinkProtocol`, making `MockUavAdapter`, direct `MavlinkAdapter`, and process-separated `GrpcEdgeAdapter` (`UAV_ADAPTER=grpc_edge`) drop-in interchangeable.
+  3. **Outbound NAT-Safe Transport & Durable Store-and-Forward:** `edge-agent` dials **outbound** to `c2-core:50051` over **gRPC/Protobuf + mTLS** (matching real Starlink/LTE/CGNAT field links), gates autopilot GCS heartbeats on real uplink health (`GcsHeartbeat` watchdog) so ArduPilot triggers authentic onboard `FAILSAFE_RTL`, and deletes buffered SQLite WAL rows **only** after ground-side `AckTelemetryUpTo`.
 
 ---
 
@@ -31,13 +36,13 @@ flowchart LR
         sre["<b>SRE / Engineer</b><br/><i>[Person]</i><br/>Monitors latency, loss,<br/>buffer depth & incidents"]:::person
     end
 
-    c2_hub["<b>UAV C2 Telemetry &<br/>Link-Resilience Hub</b><br/><i>[Software System]</i><br/>FastAPI C2, Link-Resilience FSM,<br/>Safety Envelope, EW Simulator,<br/>Edge Replay & Leaflet Map UI"]:::system
+    c2_hub["<b>UAV C2 Telemetry &<br/>Link-Resilience Hub</b><br/><i>[Software System]</i><br/>Onboard C++20 Edge Agent (SQLite WAL),<br/>FastAPI C2, Link-Resilience FSM,<br/>Safety Envelope & Leaflet Map UI"]:::system
 
     subgraph externals["External Systems & Desktop GCS"]
         direction TB
         ardupilot["<b>ArduPilot Copter SITL</b><br/><i>[External System]</i><br/>GUIDED / AUTO / onboard<br/>FS_GCS_ENABLE=1 RTL"]:::external
         qgc["<b>QGroundControl v4.4</b><br/><i>[Desktop GCS — Optional]</i><br/>3D HUD, autopilot params<br/>& synced waypoints"]:::external
-        observability["<b>Prometheus & Grafana</b><br/><i>[Observability Stack]</i><br/>1s scraping & 8-panel<br/>link-resilience dashboard"]:::external
+        observability["<b>Prometheus & Grafana</b><br/><i>[Observability Stack]</i><br/>1s scraping & live<br/>link-resilience dashboards"]:::external
         osm["<b>OpenStreetMap CDN</b><br/><i>[External System]</i><br/>Tactical map background tiles"]:::external
     end
 
@@ -45,8 +50,8 @@ flowchart LR
     operator -.->|"Optional 3D HUD<br/>[Desktop App]"| qgc
     sre -->|"Dashboards & PromQL<br/>[HTTP :3000 / :9090]"| observability
     c2_hub <-->|"Commands & 10Hz telemetry<br/>[MAVLink 2 TCP :5760]"| ardupilot
-    c2_hub <-->|"Parallel GCS proxy<br/>[MAVLink 2 TCP :5762]"| qgc
-    observability -->|"Scrapes /metrics (1s)<br/>[HTTP GET :8000]"| c2_hub
+    c2_hub <-->|"Parallel GCS proxy (direct mode)<br/>[MAVLink 2 TCP :5762]"| qgc
+    observability -->|"Scrapes /metrics (1s)<br/>[HTTP GET :8000 & :9101]"| c2_hub
     c2_hub -->|"Map tiles in browser<br/>[HTTPS :443]"| osm
 
     style users fill:transparent,stroke:none
@@ -55,59 +60,74 @@ flowchart LR
 
 </details>
 
-### 2.2 C4 Level 2 — Container Diagram
+### 2.2 C4 Level 2 — Container Diagram (Distributed Edge-to-GCS, v3)
 
-Shows every runtime container, database, protocol, and port inside the `docker-compose.yml` stack (**Leaflet Tactical Map UI**, **C2 Core Service**, **SQLite WAL DB**, **ArduPilot Copter SITL**, **Prometheus**, and **Grafana**).
-
-![C4 Level 2 — Container Diagram](diagrams/c4-container.png)
-
-<details>
-<summary>View Mermaid Source — C4 Container Diagram (Architecture-as-Code: <code>docs/diagrams/c4-container.mmd</code>)</summary>
+Shows every runtime container, **both SQLite WAL databases** (onboard companion disk store + ground C2 state DB), isolated networks (`airframe_net` vs `rf_link_net`), protocols, and ports.
 
 ```mermaid
 flowchart TB
     classDef person fill:#08427B,stroke:#052E56,color:#FFFFFF,rx:10,ry:10
     classDef container fill:#438DD5,stroke:#2E6295,color:#FFFFFF,rx:8,ry:8
+    classDef edge fill:#0F766E,stroke:#115E59,color:#FFFFFF,rx:8,ry:8
     classDef db fill:#438DD5,stroke:#2E6295,color:#FFFFFF
+    classDef edgedb fill:#0F766E,stroke:#115E59,color:#FFFFFF
     classDef external fill:#6B7280,stroke:#4B5563,color:#FFFFFF,rx:8,ry:8
 
     operator["<b>UAV Operator</b><br/><i>[Person]</i><br/>Controls missions & EW faults"]:::person
     sre["<b>SRE / Engineer</b><br/><i>[Person]</i><br/>Monitors dashboards & metrics"]:::person
 
-    subgraph stack["UAV C2 Full Stack — docker-compose.yml (Docker Bridge Network)"]
+    subgraph stack["UAV C2 Full Stack — Distributed Edge-to-GCS Architecture (v3)"]
         direction TB
-        ui["<b>Leaflet Tactical Map UI</b><br/><i>[Container: Browser SPA — HTML / JS / Leaflet]</i><br/>Rotating quadcopter icon, waypoints,<br/>dead-reckoning line, HUD & EW controls"]:::container
 
-        c2_core["<b>C2 Core Service</b><br/><i>[Container: Python 3.12 / FastAPI / AsyncIO]</i><br/>REST API (:8000), 10Hz WS Hub, LinkStateMachine,<br/>EwFaultInjector, TelemetryRingBuffer, MavlinkAdapter"]:::container
+        subgraph airframe["Onboard Airframe Segment (airframe_net — Isolated from Ground)"]
+            direction LR
+            sitl["<b>ArduPilot Copter SITL</b><br/><i>[Container: radarku/ardupilot-sitl]</i><br/>Autopilot with onboard<br/>FS_GCS_ENABLE=1 RTL failsafe"]:::edge
 
-        sqlite[("<b>C2 State Database</b><br/><i>[SQLite WAL Volume: /app/data/uav_c2.db]</i><br/>missions, telemetry_log (uav_id, seq_id),<br/>link_incidents")]:::db
+            edge_agent["<b>Edge Companion Agent</b><br/><i>[Container: C++20 / Companion Computer<br/>e.g., Raspberry Pi / NVIDIA Jetson]</i><br/>MAVLink 2 TCP Client, Outbound gRPC/mTLS,<br/>GcsHeartbeat Watchdog, SignedConfigVerifier,<br/>HTTP :9101 /healthz + /metrics"]:::edge
 
-        sitl["<b>ArduPilot Copter SITL</b><br/><i>[Container: radarku/ardupilot-sitl]</i><br/>ArduCopter flight simulator with onboard<br/>FS_GCS_ENABLE=1 RTL failsafe"]:::container
+            edge_sqlite[("<b>Onboard SQLite WAL DB</b><br/><i>[Disk Volume: /var/lib/edge-agent/pending.db]</i><br/>Crash-safe store-and-forward queue:<br/>pending_frames (session_id, seq_id, payload)")]:::edgedb
+        end
 
-        prometheus["<b>Prometheus</b><br/><i>[Container: prom/prometheus]</i><br/>1s scrape of c2-core:8000/metrics<br/>(24h TSDB retention)"]:::container
+        subgraph ground["Ground Control Station Segment (rf_link_net)"]
+            direction TB
+            ui["<b>Leaflet Tactical Map UI</b><br/><i>[Container: Browser SPA — HTML / JS / Leaflet]</i><br/>Rotating quadcopter icon, waypoints,<br/>dead-reckoning + CEP ring, HUD & EW controls"]:::container
 
-        grafana["<b>Grafana</b><br/><i>[Container: grafana/grafana]</i><br/>Pre-provisioned 8-panel UAV C2<br/>Link-Resilience dashboard"]:::container
+            c2_core["<b>C2 Core Service</b><br/><i>[Container: Python 3.12 / FastAPI / AsyncIO]</i><br/>REST API (:8000), 10Hz WS Hub, LinkStateMachine,<br/>SafetyEnvelope, GrpcEdgeAdapter (:50051 mTLS)<br/>(also supports direct mavlink / mock modes)"]:::container
+
+            sqlite[("<b>Ground C2 State Database</b><br/><i>[SQLite WAL Volume: /app/data/uav_c2.db]</i><br/>missions, telemetry_log (uav_id, session_id, seq_id),<br/>link_incidents")]:::db
+
+            prometheus["<b>Prometheus</b><br/><i>[Container: prom/prometheus]</i><br/>1s scrape of c2-core:8000 & edge-agent:9101"]:::container
+
+            grafana["<b>Grafana</b><br/><i>[Container: grafana/grafana]</i><br/>Pre-provisioned UAV C2 +<br/>Edge Companion observability dashboard"]:::container
+        end
     end
 
     osm["<b>OpenStreetMap Tile CDN</b><br/><i>[External System]</i><br/>Map background tiles"]:::external
-    qgc["<b>QGroundControl v4.4 Stable</b><br/><i>[External Desktop GCS — Optional]</i><br/>3D HUD, autopilot params & synced waypoints"]:::external
+    qgc["<b>QGroundControl v4.4 Stable</b><br/><i>[External Desktop GCS — v2 direct mode]</i><br/>3D HUD, autopilot params & synced waypoints"]:::external
 
     operator -->|"Operates map & controls<br/>[HTTP :8000]"| ui
     ui -->|"Fetches map tiles<br/>[HTTPS :443]"| osm
     ui -->|"Mission & EW Commands (/api/v1/*)<br/>[HTTP REST :8000]"| c2_core
     c2_core -->|"10Hz Live Telemetry & Link Events<br/>[WebSocket ws://:8000/ws/telemetry]"| ui
-    c2_core -->|"Persists missions, telemetry & incidents<br/>[SQLite WAL File I/O]"| sqlite
-    c2_core <-->|"Mission handshake, commands & 10Hz telemetry<br/>[MAVLink TCP :5760]"| sitl
-    qgc <-->|"Parallel GCS via QgcMavlinkProxy<br/>[MAVLink2 TCP :5762 -> sitl:5762]"| c2_core
+    c2_core -->|"Idempotent persistence (INSERT OR IGNORE)<br/>[SQLite WAL File I/O]"| sqlite
+
+    sitl <-->|"Onboard commands & 10Hz telemetry<br/>[MAVLink 2 TCP :5760 on airframe_net]"| edge_agent
+    edge_agent -->|"Durable outbox buffering & AckTelemetryUpTo delete<br/>[SQLite WAL Disk I/O]"| edge_sqlite
+    edge_agent <-->|"Outbound TelemetryBatch, Commands, GcsHeartbeat & OTA<br/>[gRPC/Protobuf + mTLS :50051 on rf_link_net + tc netem]"| c2_core
+
+    qgc <-.->|"Optional parallel GCS (mavlink mode)<br/>[MAVLink 2 TCP :5762]"| c2_core
     prometheus -->|"Scrapes uav_* metrics (1s)<br/>[HTTP GET :8000/metrics]"| c2_core
+    prometheus -->|"Scrapes edge_* metrics (1s)<br/>[HTTP GET :9101/metrics]"| edge_agent
     grafana -->|"Queries time-series<br/>[PromQL HTTP :9090]"| prometheus
     sre -->|"Views live dashboards<br/>[HTTP :3000]"| grafana
     sre -->|"Ad-hoc PromQL queries<br/>[HTTP :9090]"| prometheus
 
     style stack fill:#F8FAFC,stroke:#64748B,stroke-dasharray: 6 4,color:#0F172A
+    style airframe fill:#ECFDF5,stroke:#0F766E,stroke-dasharray: 4 3,color:#064E3B
+    style ground fill:#EFF6FF,stroke:#2563EB,stroke-dasharray: 4 3,color:#1E3A8A
 ```
 
-</details>
+*(Architecture-as-Code source: [`docs/diagrams/c4-container.mmd`](diagrams/c4-container.mmd). See [`docs/ADR-004-cpp20-edge-companion-agent.md`](ADR-004-cpp20-edge-companion-agent.md) for the full transport, mTLS, SQLite WAL, and `tc netem` design rationale.)*
 
 ---
 
@@ -125,52 +145,66 @@ stateDiagram-v2
     LINK_LOST --> RECOVERED : Heartbeat restored before RTL threshold
     FAILSAFE_RTL --> RECOVERED : Heartbeat restored during/after RTL
     RECOVERED --> CONNECTED : Buffered telemetry reconciled & ACKed
+    RECOVERED --> DEGRADED : Synced, but post-recovery RTT/loss still impaired
     RECOVERED --> LINK_LOST : Heartbeat lost again (>= 3.5s)
 ```
 
 ---
 
-## 4. EW Blackout & Telemetry Reconciliation Sequence
+## 4. Real RF Blackout & Onboard SQLite WAL Reconciliation Sequence (v3)
 
 ```mermaid
 sequenceDiagram
     actor Op as Operator UI
-    participant Core as C2Coordinator
-    participant FSM as LinkStateMachine
-    participant EW as EwFaultInjector
-    participant UAV as UAV Adapter (SITL/Mock)
+    participant Core as c2-core (Python FastAPI)
+    participant GroundDB as Ground SQLite WAL
+    participant Edge as edge-agent (C++20 Companion)
+    participant EdgeDB as Onboard SQLite WAL
+    participant SITL as ArduPilot SITL
 
     Op->>Core: POST /api/v1/uav/mission
-    Core->>UAV: upload_and_start_mission(waypoints)
-    loop 10 Hz Nominal
-        UAV-->>EW: TelemetryFrame(seq=N)
-        EW-->>Core: Delivered
-        Core->>UAV: notify_gcs_heartbeat()
-        Core->>FSM: record_frame(now, rtt_ms, loss_pct)
+    Core->>Edge: C2Command::UploadMission (gRPC + mTLS)
+    Edge->>SITL: MAVLink MISSION_COUNT / MISSION_ITEM_INT -> AUTO
+    Edge-->>Core: CommandAck(accepted=true)
+
+    loop 10 Hz Nominal (rf_link_net healthy)
+        SITL-->>Edge: MAVLink GLOBAL_POSITION_INT (seq=N)
+        Edge->>EdgeDB: enqueue(session_id, seq=N, proto_blob)
+        Edge->>Core: TelemetryBatch(seq=N, replayed=false)
+        Core->>GroundDB: INSERT OR IGNORE telemetry_log
+        Core-->>Edge: AckTelemetryUpTo(session_id, seq=N) + GcsHeartbeat
+        Edge->>EdgeDB: DELETE WHERE seq_id <= N
+        Edge->>SITL: MAVLink GCS HEARTBEAT (resets FS_GCS timer)
         Core-->>Op: WS telemetry (CONNECTED)
     end
 
-    Op->>Core: POST /api/v1/ew/blackout (15s)
-    Note over EW,Core: Frames dropped & pushed to edge TelemetryRingBuffer
-    Core->>FSM: evaluate_timeout(now) [age >= 3.5s]
-    FSM-->>Core: LINK_LOST (persist incident + dead-reckoning)
-    Core-->>Op: WS link_transition (LINK_LOST)
-    Note over UAV: Onboard FS_GCS_TIMEOUT (10s) triggers RTL
-    Core->>FSM: evaluate_timeout(now) [age >= 10.0s]
-    FSM-->>Core: FAILSAFE_RTL
-    Core-->>Op: WS link_transition (FAILSAFE_RTL)
+    Note over Core,Edge: Kernel-level RF Blackout on rf_link_net (tc netem / iptables DROP 15s)
+    Edge->>Edge: GcsHeartbeat watchdog expires (2.5s) -> uplink_healthy = false
+    Note over Edge,SITL: edge-agent STOPS forwarding GCS heartbeat to SITL
+    loop During 15s Blackout (airframe_net intact)
+        SITL-->>Edge: MAVLink 10Hz telemetry (including RTL turn at t=10s)
+        Edge->>EdgeDB: Durable disk write pending_frames (survives power-cycle!)
+    end
+    Note over SITL: Real onboard FS_GCS_ENABLE=1 triggers RTL at t=10s
+    Core->>Core: FSM: LINK_LOST (3.5s) -> FAILSAFE_RTL (10s) + dead-reckoning + CEP
 
-    Note over EW: Blackout expires at 15s
-    UAV-->>Core: Heartbeat (mode=RTL)
-    Core->>FSM: record_frame() -> RECOVERED
-    Core->>Core: drain_after(last_acked_seq) + INSERT OR IGNORE
-    Core->>FSM: mark_reconciled() -> CONNECTED
-    Core-->>Op: WS telemetry (replayed frames synced)
+    Note over Core,Edge: RF Link Restored at t=15s
+    Edge->>Core: Outbound gRPC/mTLS reconnect (ExponentialBackoff)
+    loop Ordered Per-Session Replay Drain
+        Edge->>EdgeDB: peek_batch(limit=50)
+        Edge->>Core: TelemetryBatch(replayed=true)
+        Core->>GroundDB: INSERT OR IGNORE (0 duplicates, 0 loss)
+        Core-->>Edge: AckTelemetryUpTo(session_id, max_seq)
+        Edge->>EdgeDB: DELETE WHERE session_id=? AND seq_id <= max_seq
+    end
+    Core-->>Op: WS telemetry (RECOVERED -> CONNECTED, replayed frames synced)
 ```
 
 ---
 
-## 5. Python Class Architecture
+## 5. Polyglot Component & Class Architecture
+
+### 5.1 Ground C2 Hexagonal Adapters (`src/uav_c2/`)
 
 ```mermaid
 classDiagram
@@ -183,7 +217,7 @@ classDiagram
     }
     class TelemetryRingBuffer {
         +push(frame) void
-        +drain_after(last_acked_seq) list~TelemetryFrame~
+        +drain_all() list~TelemetryFrame~
     }
     class EwFaultInjector {
         +set_profile(profile) FaultProfile
@@ -194,10 +228,18 @@ classDiagram
     class UavLinkProtocol {
         <<interface>>
         +connect()
+        +close()
+        +notify_gcs_heartbeat()
+        +arm()
         +takeoff(alt_m)
         +upload_and_start_mission(waypoints)
         +return_to_launch()
         +stream_telemetry()
+    }
+    class GrpcEdgeAdapter {
+        +apply_signed_config(...)
+        +bound_port int
+        +last_agent_health dict
     }
     class C2Coordinator {
         +start()
@@ -209,6 +251,7 @@ classDiagram
     }
     UavLinkProtocol <|.. MockUavAdapter
     UavLinkProtocol <|.. MavlinkAdapter
+    UavLinkProtocol <|.. GrpcEdgeAdapter
     C2Coordinator --> UavLinkProtocol
     C2Coordinator --> LinkStateMachine
     C2Coordinator --> TelemetryRingBuffer
@@ -218,9 +261,80 @@ classDiagram
     C2Coordinator --> C2Metrics
 ```
 
+### 5.2 Onboard Companion Agent (`edge-agent/`, Modern C++20)
+
+```mermaid
+classDiagram
+    class ExponentialBackoff {
+        <<pure domain>>
+        +schedule_retry(now_ms) int64
+        +is_ready(now_ms) bool
+        +reset() void
+    }
+    class StorePolicy {
+        <<pure domain>>
+        +plan_for_insert(...) EvictionPlan
+        +plan_for_shrink(...) EvictionPlan
+        +update_limits(cfg) void
+    }
+    class SignedConfigVerifier {
+        <<pure domain>>
+        +canonical_bytes(cfg) array~28~
+        +sign(cfg, key) Sha256Digest
+        +verify_and_apply(env, now_ms, apply_fn, rollback_fn) ConfigApplyOutcome
+    }
+    class SqliteWalStore {
+        +enqueue(session_id, seq_id, payload, created_at_ms) bool
+        +peek_batch(limit) vector~PendingFrame~
+        +ack_up_to(session_id, seq_id) size_t
+        +update_policy(cfg) void
+        +depth() uint64
+        +evicted_total() uint64
+    }
+    class MavlinkTcpClient {
+        +connect(wait_for_heartbeat) bool
+        +send_gcs_heartbeat(uplink_healthy) bool
+        +arm() CommandResult
+        +takeoff(alt_m) CommandResult
+        +upload_mission(wps, auto_start) CommandResult
+        +return_to_launch() CommandResult
+    }
+    class GrpcUplinkClient {
+        +start() void
+        +stop() void
+        +enqueue_telemetry(sample) bool
+        +is_healthy() bool
+    }
+    class MetricsServer {
+        +start() bool
+        +stop() void
+    }
+    SqliteWalStore --> StorePolicy
+    GrpcUplinkClient --> SqliteWalStore
+    GrpcUplinkClient --> ExponentialBackoff
+    GrpcUplinkClient ..> MavlinkTcpClient : commands & heartbeat gating
+    GrpcUplinkClient ..> SignedConfigVerifier : OTA config updates
+```
+
 ---
 
-## 6. Persistence Schema (`SQLite WAL`)
+## 6. Dual-Node Persistence Schema (`SQLite WAL` on Edge + Ground)
+
+### 6.1 Onboard Companion Database (`edge-agent`: `/var/lib/edge-agent/pending.db`)
+Durable disk-backed store-and-forward outbox (`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`). Survives companion-computer reboots and enforces bounded `max_frames` / `max_bytes` via `StorePolicy`.
+
+```mermaid
+erDiagram
+    PENDING_FRAMES {
+        string session_id PK
+        int seq_id PK
+        blob payload "Serialized TelemetryFrameProto"
+        int created_at_ms
+    }
+```
+
+### 6.2 Ground C2 State Database (`c2-core`: `/app/data/uav_c2.db`)
+Idempotent flight-log reconciliation via composite primary key `(uav_id, session_id, seq_id)` with `INSERT OR IGNORE`.
 
 ```mermaid
 erDiagram
@@ -234,6 +348,7 @@ erDiagram
     }
     TELEMETRY_LOG {
         string uav_id PK
+        string session_id PK
         int seq_id PK
         datetime timestamp_utc
         float lat
@@ -245,6 +360,8 @@ erDiagram
         string flight_mode
         int armed
         int replayed
+        float rssi_dbm
+        float noise_dbm
     }
     LINK_INCIDENTS {
         string id PK
@@ -263,29 +380,20 @@ erDiagram
 ## 7. Observability Stack (`Prometheus + Grafana`) & QGroundControl Integration
 
 ### 7.1 Prometheus + Grafana
-`docker-compose.yml` runs a local observability layer alongside `sitl` and `c2-core`:
-
-- **Prometheus (`:9090`)** scrapes `c2-core:8000/metrics` at `1s` resolution (configured in `observability/prometheus.yml`) so short 10–15s EW blackouts and replay bursts are captured cleanly.
-- **Grafana (`:3000`)** auto-provisions the Prometheus datasource and loads `observability/grafana/dashboards/uav-c2-resilience.json` as the default home dashboard (anonymous Admin enabled for frictionless local demos), exposing 8 live panels covering `uav_link_state`, `uav_heartbeat_age_seconds`, `uav_edge_buffer_depth`, `uav_packets_received_total`, `uav_packets_dropped_total`, `uav_replayed_frames_total`, `uav_telemetry_latency_ms`, and `uav_link_incidents_total`.
+- **Prometheus (`:9090`)** scrapes `c2-core:8000/metrics` and (in `edge` profile) `edge-agent:9101/metrics` at `1s` resolution so short 10–15s blackouts and SQLite replay bursts are captured cleanly.
+- **Edge Companion Metrics (`:9101/metrics` & `:9101/healthz`):** `edge_store_depth`, `edge_evicted_total`, `edge_replayed_total`, `edge_mavlink_rx_total`, `edge_grpc_reconnects_total`, `edge_rss_bytes`, `edge_uplink_connected`, `edge_active_config_version`.
+- **Ground C2 Metrics (`:8000/metrics`):** `uav_link_state`, `uav_heartbeat_age_seconds`, `uav_edge_buffer_depth`, `uav_packets_received_total`, `uav_packets_dropped_total`, `uav_replayed_frames_total`, `uav_telemetry_latency_ms`, `uav_link_incidents_total`, `uav_radio_rssi_dbm`, `uav_radio_noise_dbm`.
 
 ### 7.2 Parallel QGroundControl Desktop GCS (`QgcMavlinkProxy`, TCP `:5762`)
-`c2-core` runs an embedded async MAVLink 2 proxy (`src/uav_c2/gateway/qgc_proxy.py`) bridging **QGroundControl v4.4 Stable** (`TCP 127.0.0.1:5762`) to ArduPilot SITL's secondary serial port (`SERIAL2`, `sitl:5762`) while `c2-core` itself remains connected on `SERIAL0` (`sitl:5760`):
-
-- **Why a proxy instead of raw port forwarding?**
-  1. **Prevents SITL FTP thread crash:** `radarku/ardupilot-sitl` (ArduCopter 4.0.3) hits a `stack overflow in thread FTP` when QGC sends MAVLink 2 `FILE_TRANSFER_PROTOCOL` (msg ID `110`). The proxy clears `MAV_PROTOCOL_CAPABILITY_FTP` in `AUTOPILOT_VERSION` (msg ID `148`) and drops msg ID `110`, forcing QGC to download all 1,176 parameters cleanly via `PARAM_REQUEST_LIST`.
-  2. **Prevents GCS `sysid=255` echo conflict:** Filters out echoed GCS heartbeats (`sysid != 1`) originated by `c2-core` so QGC only sees UAV `System 1`.
-  3. **Guarantees 10Hz telemetry streams:** Automatically sends `REQUEST_DATA_STREAM(MAV_DATA_STREAM_ALL, 10 Hz)` after the first UAV heartbeat and ignores zero-rate stream resets, paired with `SERIAL2_PROTOCOL 2` and `SR2_*` defaults in `sitl/params/copter-resilience.parm`.
-- **Operational benefit:** Operators can fly and observe the exact same live UAV and synced mission waypoints in QGroundControl (with 3D attitude horizon and ground-truth autopilot state) while triggering 15s EW blackouts in the C2 Web UI.
+In direct `UAV_ADAPTER=mavlink` mode, `c2-core` runs an embedded async MAVLink 2 proxy (`src/uav_c2/gateway/qgc_proxy.py`) bridging **QGroundControl v4.4 Stable** (`TCP 127.0.0.1:5762`) to `sitl:5762`, filtering `FILE_TRANSFER_PROTOCOL` (msg ID `110`) to prevent ArduCopter 4.0.3 FTP thread crashes and filtering `sysid=255` heartbeat echoes. In the isolated `edge` Docker profile, `sitl` lives exclusively on `airframe_net` (unreachable from `c2-core`), so `QgcMavlinkProxy` is intentionally disabled.
 
 ---
 
-## 8. Scope Boundaries & Production-Readiness Gaps (Out of Scope for v2)
+## 8. Scope Boundaries & Production-Readiness Roadmap (v3 Status)
 
-This repository is a **reference architecture and local simulation hub**, not a drop-in combat/field-ready C2 deployment. Recent hardening added **session-scoped idempotent replay**, **`COMMAND_ACK` / `MISSION_ACK` validation**, **`TIMESYNC` RTT & `RADIO_STATUS` RSSI/noise telemetry**, **Gilbert-Elliott burst EW modeling**, **pre-upload `SafetyEnvelope` geofencing**, **CEP + `FAILSAFE_RTL` home-vector dead-reckoning**, **optional MAVLink v2 signing**, and **optional API Key RBAC**. The following field-production concerns remain intentionally out of scope:
-
-| Area | Current v2 Implementation | What Is Needed for Real-World / Field Production |
+| Area | Current v3 Implementation | Remaining Path for Combat / Fleet Production |
 | :--- | :--- | :--- |
-| **Edge Store-and-Forward Process Boundary** | `TelemetryRingBuffer` runs in-memory inside `c2-core` behind `EwFaultInjector`. | Run durable SQLite/flash ring buffering **physically on the UAV's onboard companion computer** (`edge-agent`) syncing over gRPC/QUIC after real RF recovery; otherwise real air-link blackouts drop packets before the GCS receives them. |
-| **Multi-Link Failover & Encrypted Transport** | Single TCP/UDP MAVLink 2 connection with optional MAVLink v2 message signing and API Key RBAC. | Add redundant multi-link bonding/failover (RF + LTE/5G + Satcom), mutual TLS / WireGuard tunnels, and OIDC/SSO enterprise identity on APIs, WebSockets, and Grafana. |
-| **Offline Map Tiles & 3D Terrain** | Public OpenStreetMap tile CDN in 2D Leaflet (`milsymbol` / DEM not bundled). | Self-hosted offline MBTiles / satellite server + 3D terrain (CesiumJS / MapLibre GL) and NATO APP-6 / MIL-STD-2525 symbology. |
-| **High-Availability Storage & Fleet Scale** | Single-node `SQLite WAL` and single-UAV coordinator loop. | Migrate to HA **PostgreSQL / TimescaleDB** + durable message broker (NATS/Kafka) and a `FleetManager` keyed by `sysid` for multi-operator, multi-UAV C2. |
+| **Onboard Edge Store-and-Forward & Process Boundary** | **Closed in v3:** Process-separated C++20 `edge-agent` on `airframe_net` with crash-safe disk **SQLite WAL** (`pending_frames`), outbound **gRPC/Protobuf + mTLS** over `rf_link_net`, `GcsHeartbeat` watchdog, and signed HMAC-SHA256 OTA config with atomic rollback. | Deploy compiled ARM64 `edge-agent` binary onto physical Raspberry Pi / Jetson companion hardware over UART/Ethernet. |
+| **Contested RF Transport & Multi-Link Failover** | Outbound gRPC (HTTP/2 over TCP) + mTLS with aggressive keepalive + 2.5s watchdog; kernel-level `tc netem` / `iptables` fault drills. | Evolve to **QUIC (RFC 9000 + RFC 9221 unreliable datagrams)** for HoL-free live telemetry + reliable command streams and seamless multi-link bonding/failover (RF + LTE/5G + Starlink); add OIDC/SSO on UI & Grafana. |
+| **Offline Map Tiles & 3D Terrain** | Public OpenStreetMap tile CDN in 2D Leaflet. | Self-hosted offline MBTiles / satellite server + 3D terrain (CesiumJS / MapLibre GL) and NATO APP-6 / MIL-STD-2525 symbology. |
+| **High-Availability Storage & Fleet Scale** | Single-node Ground `SQLite WAL` and single-UAV coordinator loop. | Migrate Ground C2 to HA **PostgreSQL / TimescaleDB** + durable broker (NATS/Kafka) and a `FleetManager` keyed by `sysid` for multi-operator, multi-UAV fleets. |
