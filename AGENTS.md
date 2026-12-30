@@ -14,11 +14,29 @@ This repository follows clean, deterministic, architecture-first Python 3.12 eng
    - Telemetry replay inserts must use composite key `(uav_id, seq_id)` with `INSERT OR IGNORE` so duplicate replays never corrupt flight logs.
 
 ## Verification Loop (Run Before Finishing Any Change)
+
+### Python (`src/uav_c2/`)
 ```bash
 ruff check src tests scripts
 mypy src
 pytest -v --cov=uav_c2
 ```
+
+### Modern C++20 Edge Companion Agent (`edge-agent/`)
+1. **Pure Domain Layer (`edge-agent/src/domain/`):**
+   - ZERO network, filesystem, SQLite, or wall-clock (`std::chrono::system_clock::now()` / `steady_clock::now()`) side effects.
+   - Always inject time/timestamps explicitly as parameters (`int64_t now_ms` / `std::chrono::milliseconds`) for 100% deterministic GoogleTest suites.
+2. **RAII-Only & Value Semantics:**
+   - Standard: **C++20**, built via **CMake + `CMakePresets.json`** (`sanitizers`, `release`).
+   - Strictly forbid raw `new`/`delete`, owning raw pointers, and `void*` in business logic; use `std::unique_ptr`, STL containers, and RAII wrappers for SQLite/sockets/descriptors.
+   - Compile with `-Wall -Wextra -Werror -Wpedantic` (mount third-party C headers like MAVLink v2 as `SYSTEM` includes).
+3. **C++20 Verification Loop:**
+```bash
+cmake --preset sanitizers
+cmake --build --preset sanitizers
+ctest --preset sanitizers --output-on-failure
+```
+Also verify formatting (`clang-format`) and static analysis (`clang-tidy`) whenever modifying `edge-agent/`.
 
 ## Coding Style
 - Python 3.12+ native type syntax (`list[str]`, `X | None`, `collections.abc.AsyncIterator`).

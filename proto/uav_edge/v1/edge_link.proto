@@ -1,0 +1,137 @@
+syntax = "proto3";
+
+package uav_edge.v1;
+
+// Single sequence-numbered UAV telemetry snapshot (1:1 with uav_c2.domain.models.TelemetryFrame).
+message TelemetryFrameProto {
+  uint64 seq_id = 1;
+  string session_id = 2;
+  int64 timestamp_utc_ms = 3;
+  string uav_id = 4;
+  double lat = 5;
+  double lon = 6;
+  double alt_rel_m = 7;
+  double groundspeed_ms = 8;
+  double heading_deg = 9;
+  double battery_pct = 10;
+  string flight_mode = 11;
+  bool armed = 12;
+  bool replayed = 13;
+  optional double rssi_dbm = 14;
+  optional double noise_dbm = 15;
+  optional double measured_rtt_ms = 16;
+}
+
+// Batch of live or replayed telemetry frames sent from edge-agent to c2-core.
+// During replay, frames in a single batch belong to the same session_id in ascending seq_id order.
+message TelemetryBatch {
+  repeated TelemetryFrameProto frames = 1;
+}
+
+// Execution acknowledgement for a C2 command (ARM, TAKEOFF, UPLOAD_MISSION, RTL).
+message CommandAck {
+  string command_id = 1;
+  bool accepted = 2;
+  string detail = 3;
+  int64 timestamp_utc_ms = 4;
+}
+
+// Periodic companion-computer health and store-and-forward buffer telemetry.
+message AgentHealth {
+  string uav_id = 1;
+  string session_id = 2;
+  uint64 store_depth = 3;
+  uint64 evicted_total = 4;
+  uint64 replayed_total = 5;
+  uint64 rss_bytes = 6;
+  uint32 active_config_version = 7;
+  int64 timestamp_utc_ms = 8;
+}
+
+// Outcome of verifying and applying a signed OTA configuration update.
+message ConfigApplyResult {
+  string command_id = 1;
+  uint32 version = 2;
+  bool applied = 3;
+  bool rolled_back = 4;
+  string detail = 5;
+  int64 timestamp_utc_ms = 6;
+}
+
+// Outbound event emitted by edge-agent over the bi-directional gRPC stream.
+message EdgeEvent {
+  oneof payload {
+    TelemetryBatch telemetry_batch = 1;
+    CommandAck command_ack = 2;
+    AgentHealth agent_health = 3;
+    ConfigApplyResult config_apply_result = 4;
+  }
+}
+
+// Ground Control Station heartbeat forwarded to ArduPilot only while uplink is healthy.
+message GcsHeartbeat {
+  int64 sent_at_utc_ms = 1;
+}
+
+message ArmCommand {}
+
+message TakeoffCommand {
+  double alt_m = 1;
+}
+
+message MissionWaypointProto {
+  double lat = 1;
+  double lon = 2;
+  double alt_m = 3;
+  double speed_ms = 4;
+}
+
+message UploadMissionCommand {
+  repeated MissionWaypointProto waypoints = 1;
+  bool auto_start = 2;
+}
+
+message ReturnToLaunchCommand {}
+
+// Durable persistence acknowledgement: edge-agent may delete buffered frames
+// for (session_id, seq_id <= ack.seq_id) only after receiving this message.
+message AckTelemetryUpTo {
+  string session_id = 1;
+  uint64 seq_id = 2;
+}
+
+// Runtime-tunable companion-agent configuration verified before activation.
+message SignedConfigPayload {
+  uint32 version = 1;
+  uint32 telemetry_hz = 2;
+  uint64 max_buffer_frames = 3;
+  uint64 max_buffer_bytes = 4;
+  uint32 heartbeat_timeout_ms = 5;
+}
+
+// Signed OTA configuration update delivered from c2-core to edge-agent.
+message ApplySignedConfigCommand {
+  SignedConfigPayload config = 1;
+  bytes signature = 2;
+  string key_id = 3;
+}
+
+// Command sent from c2-core to edge-agent over the bi-directional gRPC stream.
+message C2Command {
+  string command_id = 1;
+  int64 issued_at_utc_ms = 2;
+  oneof payload {
+    GcsHeartbeat gcs_heartbeat = 10;
+    ArmCommand arm = 11;
+    TakeoffCommand takeoff = 12;
+    UploadMissionCommand upload_mission = 13;
+    ReturnToLaunchCommand return_to_launch = 14;
+    AckTelemetryUpTo ack_telemetry_up_to = 15;
+    ApplySignedConfigCommand apply_signed_config = 16;
+  }
+}
+
+// Outbound companion-to-GCS link session (edge-agent connects as gRPC client to c2-core server).
+service EdgeLinkService {
+  rpc LinkSession(stream EdgeEvent) returns (stream C2Command);
+}
