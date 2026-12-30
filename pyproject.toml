@@ -26,6 +26,10 @@ dependencies = [
 mavlink = [
   "pymavlink>=2.4.41",
 ]
+edge = [
+  "grpcio>=1.68.0",
+  "protobuf>=5.28.0",
+]
 dev = [
   "pytest>=8.3.0",
   "pytest-asyncio>=0.24.0",
@@ -33,6 +37,10 @@ dev = [
   "ruff>=0.8.0",
   "mypy>=1.13.0",
   "websockets>=13.0",
+  "grpcio>=1.68.0",
+  "grpcio-tools>=1.68.0",
+  "protobuf>=5.28.0",
+  "mypy-protobuf>=3.6.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -52,6 +60,9 @@ src = ["src", "tests", "scripts"]
 select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
 ignore = ["B008"]
 
+[tool.ruff.lint.per-file-ignores]
+"src/uav_c2/gateway/proto/*" = ["E501", "F401", "I001", "UP"]
+
 [tool.mypy]
 python_version = "3.12"
 strict = true
@@ -61,5 +72,9 @@ mypy_path = "src"
 packages = ["uav_c2"]
 
 [[tool.mypy.overrides]]
-module = ["pymavlink.*"]
+module = ["pymavlink.*", "grpc.*", "google.protobuf.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["uav_c2.gateway.proto.*"]
+ignore_errors = true

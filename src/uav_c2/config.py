@@ -15,10 +15,17 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    uav_adapter: Literal["mock", "mavlink"] = "mock"
+    uav_adapter: Literal["mock", "mavlink", "grpc_edge"] = "mock"
     uav_id: str = "uav-alpha-01"
     mavlink_connection_url: str = "tcp:sitl:5760"
     mavlink_signing_key: str | None = None
+
+    # Outbound gRPC/mTLS server settings for UAV_ADAPTER=grpc_edge (C++20 edge-agent)
+    edge_grpc_bind: str = "0.0.0.0:50051"
+    edge_grpc_tls_ca: str | None = None
+    edge_grpc_tls_cert: str | None = None
+    edge_grpc_tls_key: str | None = None
+    edge_grpc_insecure: bool = False
 
     # QGroundControl parallel MAVLink 2 proxy
     qgc_proxy_enabled: bool = True

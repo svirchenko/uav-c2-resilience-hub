@@ -51,6 +51,17 @@ def _build_adapter(settings: Settings) -> UavLinkProtocol:
             uav_id=settings.uav_id,
             signing_key=settings.mavlink_signing_key,
         )
+    if settings.uav_adapter == "grpc_edge":
+        from uav_c2.gateway.grpc_edge_adapter import GrpcEdgeAdapter
+
+        return GrpcEdgeAdapter(
+            uav_id=settings.uav_id,
+            bind_address=settings.edge_grpc_bind,
+            tls_ca_path=settings.edge_grpc_tls_ca,
+            tls_cert_path=settings.edge_grpc_tls_cert,
+            tls_key_path=settings.edge_grpc_tls_key,
+            allow_insecure_dev=settings.edge_grpc_insecure,
+        )
     return MockUavAdapter(
         uav_id=settings.uav_id,
         home_lat=settings.home_lat,

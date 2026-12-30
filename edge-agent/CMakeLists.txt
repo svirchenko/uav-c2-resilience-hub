@@ -14,6 +14,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(EDGE_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(EDGE_BUILD_TESTS "Build GoogleTest unit tests" ON)
+option(EDGE_BUILD_GRPC "Build gRPC uplink client and edge-agent daemon when gRPC is available" ON)
 
 include(FetchContent)
 find_package(Threads REQUIRED)
@@ -118,6 +119,94 @@ target_link_libraries(
     Threads::Threads
 )
 
+# --- Lightweight HTTP /healthz + Prometheus /metrics Server ---
+add_library(
+  edge_observability
+  STATIC
+    src/observability/metrics_server.cpp
+)
+target_include_directories(edge_observability PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(
+  edge_observability
+  PUBLIC
+    edge_mavlink
+  PRIVATE
+    edge_warnings
+    Threads::Threads
+)
+
+# --- gRPC/Protobuf Uplink Client & edge-agent Executable ---
+set(EDGE_GRPC_READY OFF)
+if(EDGE_BUILD_GRPC)
+  find_package(PkgConfig QUIET)
+  find_program(PROTOC_BIN protoc)
+  find_program(GRPC_CPP_PLUGIN_BIN grpc_cpp_plugin)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(GRPCPP IMPORTED_TARGET grpc++ protobuf)
+  endif()
+
+  if(PROTOC_BIN AND GRPC_CPP_PLUGIN_BIN AND GRPCPP_FOUND)
+    set(EDGE_GRPC_READY ON)
+    set(PROTO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../proto")
+    set(PROTO_FILE "${PROTO_ROOT}/uav_edge/v1/edge_link.proto")
+    set(GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    set(GEN_PB_CC "${GEN_DIR}/uav_edge/v1/edge_link.pb.cc")
+    set(GEN_PB_H "${GEN_DIR}/uav_edge/v1/edge_link.pb.h")
+    set(GEN_GRPC_CC "${GEN_DIR}/uav_edge/v1/edge_link.grpc.pb.cc")
+    set(GEN_GRPC_H "${GEN_DIR}/uav_edge/v1/edge_link.grpc.pb.h")
+
+    file(MAKE_DIRECTORY "${GEN_DIR}")
+    add_custom_command(
+      OUTPUT "${GEN_PB_CC}" "${GEN_PB_H}" "${GEN_GRPC_CC}" "${GEN_GRPC_H}"
+      COMMAND "${PROTOC_BIN}"
+        -I "${PROTO_ROOT}"
+        --cpp_out="${GEN_DIR}"
+        --grpc_out="${GEN_DIR}"
+        --plugin=protoc-gen-grpc="${GRPC_CPP_PLUGIN_BIN}"
+        "${PROTO_FILE}"
+      DEPENDS "${PROTO_FILE}"
+      COMMENT "Generating C++ Protobuf/gRPC stubs from edge_link.proto"
+    )
+
+    add_library(edge_proto STATIC "${GEN_PB_CC}" "${GEN_GRPC_CC}")
+    target_include_directories(edge_proto SYSTEM PUBLIC "${GEN_DIR}")
+    target_link_libraries(edge_proto PUBLIC PkgConfig::GRPCPP Threads::Threads)
+
+    add_library(edge_rpc STATIC src/rpc/grpc_uplink_client.cpp)
+    target_include_directories(edge_rpc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(
+      edge_rpc
+      PUBLIC
+        edge_domain
+        edge_storage
+        edge_mavlink
+        edge_proto
+      PRIVATE
+        edge_warnings
+        Threads::Threads
+    )
+
+    add_executable(edge-agent src/main.cpp)
+    target_link_libraries(
+      edge-agent
+      PRIVATE
+        edge_domain
+        edge_storage
+        edge_mavlink
+        edge_observability
+        edge_rpc
+        edge_warnings
+        Threads::Threads
+    )
+  else()
+    message(
+      STATUS
+      "gRPC C++ toolchain not found (protoc/grpc_cpp_plugin/grpc++); skipping edge-agent binary. "
+      "Install libgrpc++-dev protobuf-compiler-grpc libprotobuf-dev to enable."
+    )
+  endif()
+endif()
+
 if(EDGE_BUILD_TESTS)
   enable_testing()
   find_package(GTest QUIET)
@@ -175,4 +264,17 @@ if(EDGE_BUILD_TESTS)
       GTest::gtest_main
   )
   gtest_discover_tests(edge_mavlink_tests)
+
+  add_executable(
+    edge_observability_tests
+      tests/metrics_server_test.cpp
+  )
+  target_link_libraries(
+    edge_observability_tests
+    PRIVATE
+      edge_observability
+      edge_warnings
+      GTest::gtest_main
+  )
+  gtest_discover_tests(edge_observability_tests)
 endif()
