@@ -6,16 +6,16 @@ flowchart LR
     subgraph users["Users"]
         direction TB
         operator["<b>UAV Operator</b><br/><i>[Person]</i><br/>Plans missions, triggers EW<br/>faults & monitors link health"]:::person
-        sre["<b>SRE / Engineer</b><br/><i>[Person]</i><br/>Monitors latency, loss,<br/>buffer depth & incidents"]:::person
+        sre["<b>SRE / Engineer</b><br/><i>[Person]</i><br/>Monitors latency, loss,<br/>edge SQLite depth & RSS"]:::person
     end
 
-    c2_hub["<b>UAV C2 Telemetry &<br/>Link-Resilience Hub</b><br/><i>[Software System]</i><br/>FastAPI C2, Link-Resilience FSM,<br/>Safety Envelope, EW Simulator,<br/>Edge Replay & Leaflet Map UI"]:::system
+    c2_hub["<b>UAV C2 Telemetry &<br/>Link-Resilience Hub (v3)</b><br/><i>[Distributed Edge-to-GCS System]</i><br/>Onboard C++20 Edge Companion Agent<br/>(SQLite WAL + mTLS gRPC) + FastAPI C2,<br/>Link FSM, Safety Envelope & Map UI"]:::system
 
     subgraph externals["External Systems & Desktop GCS"]
         direction TB
         ardupilot["<b>ArduPilot Copter SITL</b><br/><i>[External System]</i><br/>GUIDED / AUTO / onboard<br/>FS_GCS_ENABLE=1 RTL"]:::external
-        qgc["<b>QGroundControl v4.4</b><br/><i>[Desktop GCS — Optional]</i><br/>3D HUD, autopilot params<br/>& synced waypoints"]:::external
-        observability["<b>Prometheus & Grafana</b><br/><i>[Observability Stack]</i><br/>1s scraping & 8-panel<br/>link-resilience dashboard"]:::external
+        qgc["<b>QGroundControl v4.4</b><br/><i>[Desktop GCS — Direct Mode]</i><br/>3D HUD, autopilot params<br/>& synced waypoints"]:::external
+        observability["<b>Prometheus & Grafana</b><br/><i>[Observability Stack]</i><br/>1s scraping (:8000 & :9101)<br/>& 10-panel dashboard"]:::external
         osm["<b>OpenStreetMap CDN</b><br/><i>[External System]</i><br/>Tactical map background tiles"]:::external
     end
 
@@ -23,8 +23,8 @@ flowchart LR
     operator -.->|"Optional 3D HUD<br/>[Desktop App]"| qgc
     sre -->|"Dashboards & PromQL<br/>[HTTP :3000 / :9090]"| observability
     c2_hub <-->|"Commands & 10Hz telemetry<br/>[MAVLink 2 TCP :5760]"| ardupilot
-    c2_hub <-->|"Parallel GCS proxy<br/>[MAVLink 2 TCP :5762]"| qgc
-    observability -->|"Scrapes /metrics (1s)<br/>[HTTP GET :8000]"| c2_hub
+    c2_hub <-.->|"Parallel GCS proxy (direct mode)<br/>[MAVLink 2 TCP :5762]"| qgc
+    observability -->|"Scrapes uav_* & edge_* (1s)<br/>[HTTP GET :8000 & :9101]"| c2_hub
     c2_hub -->|"Map tiles in browser<br/>[HTTPS :443]"| osm
 
     style users fill:transparent,stroke:none

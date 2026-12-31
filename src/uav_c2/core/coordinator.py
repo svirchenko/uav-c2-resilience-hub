@@ -168,6 +168,12 @@ class C2Coordinator:
 
     async def _ingest_from_link(self, frame: TelemetryFrame) -> None:
         """Apply EW drop/delay model without head-of-line blocking telemetry ingestion."""
+        # Preserve post-commit AckTelemetryUpTo durability in grpc_edge mode (which uses
+        # kernel netem_ew.sh for RF faults) and never drop/delay already-replayed frames.
+        if frame.replayed or self._adapter.adapter_name == "grpc_edge":
+            await self._deliver_frame(frame, simulated_delay_ms=0.0)
+            return
+
         now = datetime.now(UTC)
         if self._ew.should_drop(now):
             async with self._frame_lock:
@@ -198,6 +204,37 @@ class C2Coordinator:
     async def _deliver_frame(self, frame: TelemetryFrame, simulated_delay_ms: float) -> None:
         async with self._frame_lock:
             arrival_time = datetime.now(UTC)
+
+            # External store-and-forward replay frames (e.g. from C++20 edge-agent SQLite WAL):
+            # persist idempotently and update replay metrics without overwriting newer live
+            # telemetry or flooding the autopilot with GCS heartbeats.
+            if frame.replayed:
+                await self._repo.bulk_insert_telemetry([frame])
+                self._total_replayed_frames += 1
+                self._metrics.replayed_frames.labels(uav_id=self._uav_id).inc()
+                self._metrics.packets_received.labels(uav_id=self._uav_id).inc()
+                if (
+                    self._last_telemetry is None
+                    or frame.timestamp_utc >= self._last_telemetry.timestamp_utc
+                ):
+                    self._last_telemetry = frame
+                # Always refresh link liveliness during external WAL replay so long drains
+                # (> degraded_age_s / lost_age_s) never falsely flap LINK_LOST.
+                transition = self._fsm.record_frame(now=arrival_time, rtt_ms=0.0, loss_pct=0.0)
+                self._metrics.heartbeat_age_s.labels(uav_id=self._uav_id).set(0.0)
+                if transition is not None:
+                    await self._on_transition(transition)
+                    if transition.to_state == LinkState.RECOVERED:
+                        rec_transition = self._fsm.mark_reconciled(
+                            arrival_time,
+                            replayed_count=1,
+                            post_recovery_rtt_ms=0.0,
+                            post_recovery_loss_pct=0.0,
+                        )
+                        if rec_transition is not None:
+                            await self._on_transition(rec_transition)
+                return
+
             measured_rtt = frame.measured_rtt_ms or 0.0
             rtt_ms = round(max(simulated_delay_ms, measured_rtt), 1)
             self._last_rtt_ms = rtt_ms
