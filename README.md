@@ -22,6 +22,23 @@ Built with **Modern C++20**, **Python 3.12**, **FastAPI**, **gRPC/Protobuf + mTL
 
 *Real ArduPilot Copter SITL flying a 4-waypoint `AUTO` mission synchronized simultaneously across the WebSocket Tactical Map UI (`150` replayed frames after EW blackout) and QGroundControl v4.4 Stable.*
 
+<details>
+<summary><strong>View Dual-Node SQLite WAL Proof — Onboard C++20 Edge Outbox &amp; Ground C2 Persistence</strong></summary>
+
+<br/>
+
+| Onboard C++20 `edge-agent` SQLite WAL (`pending_frames`, captured mid-outage) | Ground `c2-core` SQLite WAL (`link_incidents` — full blackout &amp; replay audit) |
+| :---: | :---: |
+| ![Onboard Edge SQLite WAL pending_frames](docs/screenshots/sqlite-edge-pending.png) | ![Ground C2 SQLite WAL link_incidents](docs/screenshots/sqlite-ground-incidents.png) |
+
+*Left: 59 serialized 107-byte Protobuf frames queued durably on disk (`PK: session_id, seq_id`) while uplink was disconnected — drained to `0` after `AckTelemetryUpTo`. Right: persistent `link_incidents` audit log (`CONNECTED → DEGRADED → LINK_LOST → FAILSAFE_RTL → RECOVERED → CONNECTED`).*
+
+![Ground C2 SQLite WAL telemetry_log](docs/screenshots/sqlite-ground-telemetry.png)
+
+*Ground `telemetry_log` (32,509 rows) enforcing idempotent replay via composite primary key `(uav_id, session_id, seq_id)` (`INSERT OR IGNORE`).*
+
+</details>
+
 ---
 
 ## Core Engineering Highlights
