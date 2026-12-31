@@ -131,7 +131,10 @@ flowchart LR
 
 </details>
 
-*(See [`docs/ADR-004-cpp20-edge-companion-agent.md`](ADR-004-cpp20-edge-companion-agent.md) for the full transport, mTLS, SQLite WAL, and `tc netem` design rationale.)*
+> **Transport Choice — Why Outbound gRPC/mTLS (TCP) Instead of Raw UDP?**
+> - **Airframe segment (`SITL ↔ edge-agent`, `airframe_net`):** Simulates a short onboard wired bus (UART/Ethernet with zero RF loss); MAVLink 2 TCP mirrors a reliable serial byte stream and swaps cleanly to `/dev/ttyAMA0` (UART) or local UDP on physical hardware.
+> - **RF / backhaul segment (`edge-agent ↔ c2-core`, `rf_link_net`):** Live telemetry (10 Hz, ~1 KB/s) benefits from fire-and-forget semantics under sustained partial loss, whereas flight commands (`ARM`/`TAKEOFF`/`MISSION`/`RTL`), OTA configs, and `AckTelemetryUpTo` require strict ordering and delivery. Using a single outbound **gRPC/Protobuf + mTLS** stream avoids maintaining two independent channels, custom DTLS/WireGuard encryption, NAT keepalive, and cross-channel ACK reconciliation. Slow TCP disconnect detection is mitigated by a **2.5s application-level `GcsHeartbeat` watchdog** + aggressive HTTP/2 keepalive.
+> - **Production evolution:** For high-loss tactical RF links, evolve to **QUIC (`RFC 9000` + `RFC 9221` unreliable datagrams)** — combining HoL-free UDP datagrams for live telemetry/video with reliable multiplexed streams for commands/replay, built-in TLS 1.3, and seamless LTE↔Starlink connection migration (or dual-plane UDP + TCP inside WireGuard). See [`docs/ADR-004-cpp20-edge-companion-agent.md`](ADR-004-cpp20-edge-companion-agent.md).
 
 ---
 
