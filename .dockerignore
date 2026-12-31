@@ -9,6 +9,7 @@ venv/
 htmlcov/
 data/
 certs/
+archive/
 edge-agent/build/
 docs/screenshots/
 *.db

@@ -86,10 +86,17 @@ jobs:
             src/domain/config_verifier.cpp \
             src/storage/sqlite_wal_store.cpp
 
+      - name: Set up Python 3.12 for E2E test
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
       - name: Run C++20 edge-agent binary <-> Python GrpcEdgeAdapter E2E test
         run: |
-          python3 -m pip install --upgrade pip
+          python -m pip install --upgrade pip
           pip install -e ".[dev,mavlink,edge]"
+          test -x edge-agent/build/sanitizers/edge-agent
           pytest -v tests/integration/test_edge_agent_binary_e2e.py
 
       - name: Build multi-stage edge-agent Docker image

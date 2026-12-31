@@ -57,7 +57,7 @@ Source: [`edge-agent/src/observability/metrics_server.cpp`](../edge-agent/src/ob
 
 ## 4. Grafana Dashboard Panel-by-Panel Reference (`http://localhost:3000`)
 
-Dashboard UID: `uav-c2-resilience` (**UAV C2 Telemetry & Link-Resilience**, 10 panels, 3 rows).
+Dashboard UID: `uav-c2-resilience` (**UAV C2 Telemetry & Link-Resilience**, 10 panels, 4 rows).
 
 ### Row 1 — Top-Level Live Status (`y = 0`)
 | ID | Panel Title | Type | PromQL Query | How to Read |

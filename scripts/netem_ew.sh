@@ -15,18 +15,49 @@ EDGE_SERVICE="${EDGE_SERVICE:-edge-agent}"
 C2_HOST="${C2_HOST:-c2-core}"
 EW_CHAIN="UAV_EW_BLACKOUT"
 
+validate_uint() {
+  local name="$1"
+  local value="$2"
+  if [[ ! "${value}" =~ ^[0-9]+$ ]]; then
+    echo "[netem_ew] ERROR: ${name} must be a non-negative integer, got '${value}'" >&2
+    exit 1
+  fi
+}
+
+validate_number() {
+  local name="$1"
+  local value="$2"
+  if [[ ! "${value}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "[netem_ew] ERROR: ${name} must be a non-negative number, got '${value}'" >&2
+    exit 1
+  fi
+}
+
+validate_host() {
+  local value="$1"
+  if [[ ! "${value}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "[netem_ew] ERROR: C2_HOST contains invalid characters: '${value}'" >&2
+    exit 1
+  fi
+}
+
 edge_exec() {
-  docker compose "${COMPOSE_FILES[@]}" exec -T -u 0 "${EDGE_SERVICE}" sh -c "$1"
+  docker compose "${COMPOSE_FILES[@]}" exec -T -u 0 "${EDGE_SERVICE}" sh -e -c "$1"
 }
 
 detect_rf_target() {
+  validate_host "${C2_HOST}"
   edge_exec "
-    C2_IP=\$(getent hosts ${C2_HOST} | awk '{print \$1; exit}')
+    C2_IP=\$(getent hosts '${C2_HOST}' | awk '{print \$1; exit}')
     if [ -z \"\${C2_IP}\" ]; then
       echo 'ERROR: Could not resolve ${C2_HOST}' >&2
       exit 1
     fi
     RF_DEV=\$(ip route get \"\${C2_IP}\" | awk '{for (i=1; i<=NF; i++) if (\$i==\"dev\") {print \$(i+1); exit}}')
+    if [ -z \"\${RF_DEV}\" ]; then
+      echo 'ERROR: Could not determine network device for ${C2_HOST}' >&2
+      exit 1
+    fi
     echo \"\${RF_DEV} \${C2_IP}\"
   "
 }
@@ -49,6 +80,9 @@ apply_degrade() {
   local loss="${1:?loss_pct required (e.g. 20)}"
   local delay="${2:?delay_ms required (e.g. 150)}"
   local jitter="${3:-25}"
+  validate_number "loss_pct" "${loss}"
+  validate_uint "delay_ms" "${delay}"
+  validate_uint "jitter_ms" "${jitter}"
   local info rf_dev
   info="$(detect_rf_target)"
   rf_dev="$(echo "${info}" | awk '{print $1}')"
@@ -65,6 +99,7 @@ apply_degrade() {
 
 apply_blackout() {
   local duration="${1:-15}"
+  validate_number "duration_s" "${duration}"
   local info rf_dev c2_ip mode
   info="$(detect_rf_target)"
   rf_dev="$(echo "${info}" | awk '{print $1}')"

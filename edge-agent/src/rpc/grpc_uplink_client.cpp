@@ -4,10 +4,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <memory>
-#include <queue>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -104,8 +104,11 @@ void GrpcUplinkClient::start() {
 }
 
 void GrpcUplinkClient::stop() noexcept {
-  running_.store(false);
-  uplink_healthy_.store(false);
+  {
+    std::lock_guard<std::mutex> lock(wake_mu_);
+    running_.store(false);
+    uplink_healthy_.store(false);
+  }
   wake_cv_.notify_all();
   if (worker_thread_.joinable()) {
     worker_thread_.request_stop();
@@ -197,7 +200,9 @@ void GrpcUplinkClient::run_session(std::stop_token stop_token) {
   std::string last_acked_session;
   std::uint64_t last_acked_seq = 0;
 
-  // Determine whether we have an offline backlog to replay on reconnect.
+  // Snapshot session-open UTC watermark so backlog frames (prior sessions or created_at_ms <=
+  // watermark) are replayed with replayed=true without staying stuck under continuous 10Hz traffic.
+  const std::int64_t session_open_utc_ms = now_utc_ms();
   const std::uint64_t initial_backlog = store_.depth();
   std::atomic<bool> draining_replay{initial_backlog > 0};
 
@@ -227,36 +232,38 @@ void GrpcUplinkClient::run_session(std::stop_token stop_token) {
     (void)write_event(ev);
   };
 
-  // Reader thread handles incoming C2Command messages (heartbeats, ACKs, flight commands, OTA).
-  std::jthread reader([&](std::stop_token) {
-    uav_edge::v1::C2Command cmd;
-    while (session_alive.load() && stream->Read(&cmd)) {
+  // Dedicated command-execution worker keeps stream->Read(&cmd) non-blocking during multi-second
+  // MAVLink handshakes (ARM, TAKEOFF, UPLOAD_MISSION, RTL, OTA config) so GcsHeartbeat never
+  // stalls.
+  std::mutex cmd_mu;
+  std::condition_variable cmd_cv;
+  std::deque<uav_edge::v1::C2Command> cmd_queue;
+
+  auto stop_cmd_worker = [&]() {
+    {
+      std::lock_guard<std::mutex> lock(cmd_mu);
+      session_alive.store(false);
+      cmd_queue.clear();
+    }
+    cmd_cv.notify_all();
+  };
+
+  std::jthread cmd_worker([&](std::stop_token cmd_stop) {
+    while (true) {
+      uav_edge::v1::C2Command cmd;
+      {
+        std::unique_lock<std::mutex> lock(cmd_mu);
+        cmd_cv.wait(lock, [&]() {
+          return cmd_stop.stop_requested() || !session_alive.load() || !cmd_queue.empty();
+        });
+        if (cmd_stop.stop_requested() || !session_alive.load()) {
+          break;
+        }
+        cmd = std::move(cmd_queue.front());
+        cmd_queue.pop_front();
+      }
+
       switch (cmd.payload_case()) {
-        case uav_edge::v1::C2Command::kGcsHeartbeat: {
-          last_gcs_hb_ms_.store(now_steady_ms());
-          uplink_healthy_.store(true);
-          if (handlers_.on_gcs_heartbeat) {
-            handlers_.on_gcs_heartbeat();
-          }
-          break;
-        }
-
-        case uav_edge::v1::C2Command::kAckTelemetryUpTo: {
-          const auto& ack = cmd.ack_telemetry_up_to();
-          const std::size_t removed = store_.ack_up_to(ack.session_id(), ack.seq_id());
-          if (draining_replay.load() && removed > 0) {
-            replayed_total_.fetch_add(static_cast<std::uint64_t>(removed));
-          }
-          {
-            std::lock_guard<std::mutex> lock(ack_mu);
-            last_acked_session = ack.session_id();
-            last_acked_seq = ack.seq_id();
-          }
-          ack_cv.notify_all();
-          wake_cv_.notify_all();
-          break;
-        }
-
         case uav_edge::v1::C2Command::kArm: {
           const auto res = handlers_.on_arm
                                ? handlers_.on_arm()
@@ -361,8 +368,63 @@ void GrpcUplinkClient::run_session(std::stop_token stop_token) {
           break;
       }
     }
-    session_alive.store(false);
+  });
+
+  // Reader thread stays non-blocking: processes heartbeats & ACKs inline and dispatches flight/OTA
+  // commands onto cmd_worker.
+  std::jthread reader([&](std::stop_token) {
+    while (session_alive.load()) {
+      uav_edge::v1::C2Command cmd;
+      if (!stream->Read(&cmd)) {
+        break;
+      }
+      switch (cmd.payload_case()) {
+        case uav_edge::v1::C2Command::kGcsHeartbeat: {
+          last_gcs_hb_ms_.store(now_steady_ms());
+          uplink_healthy_.store(true);
+          if (handlers_.on_gcs_heartbeat) {
+            handlers_.on_gcs_heartbeat();
+          }
+          break;
+        }
+
+        case uav_edge::v1::C2Command::kAckTelemetryUpTo: {
+          const auto& ack = cmd.ack_telemetry_up_to();
+          const std::size_t removed = store_.ack_up_to(ack.session_id(), ack.seq_id());
+          if (draining_replay.load() && removed > 0) {
+            replayed_total_.fetch_add(static_cast<std::uint64_t>(removed));
+          }
+          {
+            std::lock_guard<std::mutex> lock(ack_mu);
+            last_acked_session = ack.session_id();
+            last_acked_seq = ack.seq_id();
+          }
+          ack_cv.notify_all();
+          wake_cv_.notify_all();
+          break;
+        }
+
+        case uav_edge::v1::C2Command::kArm:
+        case uav_edge::v1::C2Command::kTakeoff:
+        case uav_edge::v1::C2Command::kUploadMission:
+        case uav_edge::v1::C2Command::kReturnToLaunch:
+        case uav_edge::v1::C2Command::kApplySignedConfig: {
+          {
+            std::lock_guard<std::mutex> lock(cmd_mu);
+            if (session_alive.load()) {
+              cmd_queue.push_back(std::move(cmd));
+            }
+          }
+          cmd_cv.notify_one();
+          break;
+        }
+
+        default:
+          break;
+      }
+    }
     uplink_healthy_.store(false);
+    stop_cmd_worker();
     ack_cv.notify_all();
     wake_cv_.notify_all();
   });
@@ -380,7 +442,7 @@ void GrpcUplinkClient::run_session(std::stop_token stop_token) {
     const std::int64_t hb_age = now_ms - last_gcs_hb_ms_.load();
     if (hb_age > static_cast<std::int64_t>(heartbeat_timeout_ms_.load())) {
       uplink_healthy_.store(false);
-      session_alive.store(false);
+      stop_cmd_worker();
       context.TryCancel();
       break;
     }
@@ -404,26 +466,56 @@ void GrpcUplinkClient::run_session(std::stop_token stop_token) {
     // Filter out already in-flight frames from the same session.
     uav_edge::v1::EdgeEvent ev;
     auto* batch = ev.mutable_telemetry_batch();
-    const bool mark_replayed = draining_replay.load();
+    const bool replay_active = draining_replay.load();
+    bool batch_has_replay = false;
     std::string batch_session = pending.front().session_id;
     std::uint64_t batch_max_seq = 0;
+    std::uint64_t corrupt_max_seq = 0;
 
     for (const auto& row : pending) {
       if (row.session_id == sent_session && row.seq_id <= sent_seq) {
         continue;
       }
+      const bool is_backlog_row = replay_active && ((row.session_id != config_.session_id) ||
+                                                    (row.created_at_ms <= session_open_utc_ms));
+      if (replay_active && !is_backlog_row) {
+        if (batch_has_replay) {
+          // Flush pure replay batch first; live frames follow on the next loop iteration.
+          break;
+        }
+        draining_replay.store(false);
+      }
+
       uav_edge::v1::TelemetryFrameProto frame;
       if (!frame.ParseFromArray(row.payload.data(), static_cast<int>(row.payload.size()))) {
+        corrupt_max_seq = std::max(corrupt_max_seq, row.seq_id);
         continue;
       }
-      if (mark_replayed) {
+      if (is_backlog_row) {
         frame.set_replayed(true);
+        batch_has_replay = true;
       }
       batch_max_seq = std::max(batch_max_seq, row.seq_id);
       *batch->add_frames() = std::move(frame);
     }
 
     if (batch->frames_size() == 0) {
+      if (corrupt_max_seq > 0) {
+        bool prior_in_flight = false;
+        {
+          std::lock_guard<std::mutex> lock(ack_mu);
+          prior_in_flight = (sent_session == batch_session &&
+                             (last_acked_session != batch_session || last_acked_seq < sent_seq));
+        }
+        if (!prior_in_flight) {
+          std::cerr << "[edge-agent][grpc] Dropping unparseable buffered frame(s) up to seq="
+                    << corrupt_max_seq << " (session=" << batch_session << ")\n";
+          (void)store_.ack_up_to(batch_session, corrupt_max_seq);
+          sent_session = batch_session;
+          sent_seq = corrupt_max_seq;
+          continue;
+        }
+      }
       // All peeked frames are already in flight awaiting AckTelemetryUpTo.
       std::unique_lock<std::mutex> lock(ack_mu);
       ack_cv.wait_for(lock, std::chrono::milliseconds(50), [&]() {
@@ -434,7 +526,7 @@ void GrpcUplinkClient::run_session(std::stop_token stop_token) {
     }
 
     if (!write_event(ev)) {
-      session_alive.store(false);
+      stop_cmd_worker();
       break;
     }
 
@@ -442,7 +534,7 @@ void GrpcUplinkClient::run_session(std::stop_token stop_token) {
     sent_seq = batch_max_seq;
 
     // During replay drain, wait for durable AckTelemetryUpTo per batch for strict flow control.
-    if (mark_replayed) {
+    if (batch_has_replay) {
       std::unique_lock<std::mutex> lock(ack_mu);
       const bool acked =
           ack_cv.wait_for(lock, std::chrono::milliseconds(heartbeat_timeout_ms_.load()), [&]() {
@@ -451,7 +543,7 @@ void GrpcUplinkClient::run_session(std::stop_token stop_token) {
           });
       if (!acked || !session_alive.load()) {
         uplink_healthy_.store(false);
-        session_alive.store(false);
+        stop_cmd_worker();
         context.TryCancel();
         break;
       }
@@ -461,15 +553,20 @@ void GrpcUplinkClient::run_session(std::stop_token stop_token) {
     }
   }
 
-  session_alive.store(false);
   uplink_healthy_.store(false);
+  stop_cmd_worker();
   context.TryCancel();
+  if (reader.joinable()) {
+    reader.request_stop();
+    reader.join();
+  }
+  if (cmd_worker.joinable()) {
+    cmd_worker.request_stop();
+    cmd_worker.join();
+  }
   {
     std::lock_guard<std::mutex> lock(write_mu);
     (void)stream->WritesDone();
-  }
-  if (reader.joinable()) {
-    reader.join();
   }
   (void)stream->Finish();
 }

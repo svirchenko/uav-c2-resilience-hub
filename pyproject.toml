@@ -27,8 +27,8 @@ mavlink = [
   "pymavlink>=2.4.41",
 ]
 edge = [
-  "grpcio>=1.68.0",
-  "protobuf>=5.28.0",
+  "grpcio>=1.86.1",
+  "protobuf>=7.35.1,<8.0.0",
 ]
 dev = [
   "pytest>=8.3.0",
@@ -37,9 +37,9 @@ dev = [
   "ruff>=0.8.0",
   "mypy>=1.13.0",
   "websockets>=13.0",
-  "grpcio>=1.68.0",
-  "grpcio-tools>=1.68.0",
-  "protobuf>=5.28.0",
+  "grpcio>=1.86.1",
+  "grpcio-tools>=1.86.1",
+  "protobuf>=7.35.1,<8.0.0",
   "mypy-protobuf>=3.6.0",
 ]
 

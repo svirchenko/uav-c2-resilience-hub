@@ -9,6 +9,7 @@ services:
     # Isolated onto airframe_net: unreachable from ground c2-core; talks ONLY to edge-agent.
     networks:
       - airframe_net
+    ports: !reset []
 
   edge-agent:
     build:
@@ -65,7 +66,7 @@ services:
     volumes:
       - c2_data:/app/data
       - ./certs:/certs:ro
-    depends_on: []
+    depends_on: !reset []
 
   prometheus:
     networks:

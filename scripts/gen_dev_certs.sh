@@ -53,7 +53,11 @@ openssl x509 -req -sha256 -days 365 \
   -extfile "${OUT_DIR}/client.ext" 2>/dev/null
 
 rm -f "${OUT_DIR}"/*.csr "${OUT_DIR}"/*.ext "${OUT_DIR}"/*.srl
-# Local dev bind mounts are read by non-root container users (uavc2 / edgeagent).
-chmod 644 "${OUT_DIR}"/*.crt "${OUT_DIR}"/*.key
+# Keep CA private key restricted; local dev bind mounts for server/client are read by
+# non-root container users (uavc2 / edgeagent).
+chmod 600 "${OUT_DIR}/ca.key"
+chmod 644 "${OUT_DIR}/ca.crt" \
+  "${OUT_DIR}/server.crt" "${OUT_DIR}/server.key" \
+  "${OUT_DIR}/client.crt" "${OUT_DIR}/client.key"
 
 echo "[gen_dev_certs] Done: ca.crt, server.{crt,key}, client.{crt,key} created in ${OUT_DIR}/"

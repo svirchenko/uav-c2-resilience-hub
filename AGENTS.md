@@ -8,10 +8,10 @@ This repository follows clean, deterministic, architecture-first Python 3.12 eng
    - Always pass `now: datetime` explicitly into state-machine methods so tests remain 100% deterministic.
    - All domain DTOs must be typed Pydantic v2 models (`frozen=True` where immutable) or `@dataclass(frozen=True)`.
 2. **Hexagonal Ports & Adapters (`src/uav_c2/gateway/`):**
-   - `C2Coordinator` depends ONLY on `UavLinkProtocol`, never directly on `MavlinkAdapter` or `MockUavAdapter`.
+   - `C2Coordinator` depends ONLY on `UavLinkProtocol`, never directly on `MavlinkAdapter`, `MockUavAdapter`, or `GrpcEdgeAdapter`.
    - `EwFaultInjector` must support deterministic seeding (`seed: int | None`) for reproducible tests.
 3. **Idempotent Persistence (`src/uav_c2/core/repository.py`):**
-   - Telemetry replay inserts must use composite key `(uav_id, seq_id)` with `INSERT OR IGNORE` so duplicate replays never corrupt flight logs.
+   - Telemetry replay inserts must use session-scoped composite key `(uav_id, session_id, seq_id)` with `INSERT OR IGNORE` so duplicate replays never corrupt flight logs.
 
 ## Verification Loop (Run Before Finishing Any Change)
 

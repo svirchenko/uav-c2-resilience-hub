@@ -368,3 +368,117 @@ async def test_grpc_edge_disconnect_buffer_reconnect_zero_loss_zero_duplicates(
         assert snap.last_telemetry.seq_id == 40
     finally:
         await coord.stop()
+
+
+async def test_grpc_edge_long_replay_refreshes_liveliness_and_bypasses_sw_ew(
+    tmp_path: Path,
+) -> None:
+    """Multi-tick replay keeps link CONNECTED (no watchdog flap) and ignores software EW."""
+    adapter = GrpcEdgeAdapter(
+        uav_id="uav-alpha-01",
+        bind_address="127.0.0.1:0",
+        allow_insecure_dev=True,
+    )
+    repo = MissionRepository(str(tmp_path / "c2_long_replay.db"))
+    coord = C2Coordinator(
+        uav_id="uav-alpha-01",
+        adapter=adapter,
+        repository=repo,
+        ws_hub=WebSocketHub(),
+        metrics=C2Metrics(),
+        thresholds=LinkThresholds(
+            degraded_age_s=0.12,
+            lost_age_s=0.25,
+            failsafe_rtl_age_s=2.0,
+        ),
+        watchdog_interval_s=0.04,
+    )
+    await coord.start()
+
+    # Enable software EW blackout to ensure grpc_edge bypasses in-process drops so
+    # AckTelemetryUpTo never acknowledges unpersisted frames.
+    coord.trigger_blackout(duration_s=30.0)
+
+    base_ts = int(time.time() * 1000)
+    acks: list[tuple[str, int]] = []
+    q: asyncio.Queue[edge_link_pb2.EdgeEvent | None] = asyncio.Queue()
+
+    async def gen():
+        while True:
+            item = await q.get()
+            if item is None:
+                break
+            yield item
+
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{adapter.bound_port}") as ch:
+            stub = edge_link_pb2_grpc.EdgeLinkServiceStub(ch)
+            call = stub.LinkSession(gen())
+
+            async def reader() -> None:
+                async for cmd in call:
+                    if cmd.WhichOneof("payload") == "ack_telemetry_up_to":
+                        ack = cmd.ack_telemetry_up_to
+                        acks.append((ack.session_id, int(ack.seq_id)))
+
+            rtask = asyncio.create_task(reader())
+
+            # Stream 8 replayed batches spaced 0.06s apart (~0.48s total > lost_age_s=0.25s).
+            for seq in range(1, 9):
+                await q.put(
+                    edge_link_pb2.EdgeEvent(
+                        telemetry_batch=edge_link_pb2.TelemetryBatch(
+                            frames=[
+                                _make_proto_frame(
+                                    seq,
+                                    session_id="long-replay",
+                                    replayed=True,
+                                    ts_ms=base_ts + seq * 100,
+                                )
+                            ]
+                        )
+                    )
+                )
+                for _ in range(40):
+                    if ("long-replay", seq) in acks:
+                        break
+                    await asyncio.sleep(0.01)
+                assert ("long-replay", seq) in acks
+                assert await repo.count_telemetry("uav-alpha-01") == seq
+                snap = coord.get_snapshot()
+                assert snap.link_state == LinkState.CONNECTED
+                assert snap.heartbeat_age_s is not None
+                assert snap.heartbeat_age_s < 0.12
+                await asyncio.sleep(0.06)
+
+            # Live frame under software EW blackout must also persist & ACK in grpc_edge mode.
+            await q.put(
+                edge_link_pb2.EdgeEvent(
+                    telemetry_batch=edge_link_pb2.TelemetryBatch(
+                        frames=[
+                            _make_proto_frame(
+                                9,
+                                session_id="long-replay",
+                                replayed=False,
+                                ts_ms=base_ts + 900,
+                            )
+                        ]
+                    )
+                )
+            )
+            for _ in range(40):
+                if ("long-replay", 9) in acks:
+                    break
+                await asyncio.sleep(0.01)
+            assert ("long-replay", 9) in acks
+            assert await repo.count_telemetry("uav-alpha-01") == 9
+
+            await q.put(None)
+            await asyncio.wait_for(rtask, timeout=2.0)
+
+        incidents = await repo.list_incidents(limit=20)
+        to_states = [str(item["to_state"]) for item in incidents]
+        assert LinkState.DEGRADED.value not in to_states
+        assert LinkState.LINK_LOST.value not in to_states
+    finally:
+        await coord.stop()

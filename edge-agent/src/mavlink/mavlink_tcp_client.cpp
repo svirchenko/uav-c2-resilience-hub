@@ -83,6 +83,17 @@ struct AddrInfoDeleter {
 
 using UniqueAddrInfo = std::unique_ptr<addrinfo, AddrInfoDeleter>;
 
+void configure_connected_socket(int fd, int timeout_ms) noexcept {
+  const int flags = ::fcntl(fd, F_GETFL, 0);
+  if (flags >= 0) {
+    (void)::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+  }
+  timeval snd_tv{};
+  snd_tv.tv_sec = std::max(1, timeout_ms / 1000);
+  snd_tv.tv_usec = 0;
+  (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &snd_tv, sizeof(snd_tv));
+}
+
 UniqueFd connect_tcp_with_timeout(const std::string& host, std::uint16_t port, int timeout_ms) {
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
@@ -107,10 +118,7 @@ UniqueFd connect_tcp_with_timeout(const std::string& host, std::uint16_t port, i
 
     const int rc = ::connect(fd.get(), p->ai_addr, p->ai_addrlen);
     if (rc == 0) {
-      const int flags = ::fcntl(fd.get(), F_GETFL, 0);
-      if (flags >= 0) {
-        (void)::fcntl(fd.get(), F_SETFL, flags & ~O_NONBLOCK);
-      }
+      configure_connected_socket(fd.get(), timeout_ms);
       return fd;
     }
 
@@ -123,14 +131,7 @@ UniqueFd connect_tcp_with_timeout(const std::string& host, std::uint16_t port, i
         int so_error = 0;
         socklen_t len = sizeof(so_error);
         if (::getsockopt(fd.get(), SOL_SOCKET, SO_ERROR, &so_error, &len) == 0 && so_error == 0) {
-          const int flags = ::fcntl(fd.get(), F_GETFL, 0);
-          if (flags >= 0) {
-            (void)::fcntl(fd.get(), F_SETFL, flags & ~O_NONBLOCK);
-          }
-          timeval snd_tv{};
-          snd_tv.tv_sec = std::max(1, timeout_ms / 1000);
-          snd_tv.tv_usec = 0;
-          (void)::setsockopt(fd.get(), SOL_SOCKET, SO_SNDTIMEO, &snd_tv, sizeof(snd_tv));
+          configure_connected_socket(fd.get(), timeout_ms);
           return fd;
         }
       }
