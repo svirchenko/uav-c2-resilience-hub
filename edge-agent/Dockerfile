@@ -22,13 +22,13 @@ WORKDIR /src
 COPY proto ./proto
 COPY edge-agent ./edge-agent
 
-RUN cmake -S /src/edge-agent -B /src/edge-agent/build/release \
+RUN cmake -S /src/edge-agent -B /build \
       -DCMAKE_BUILD_TYPE=Release \
       -DEDGE_ENABLE_SANITIZERS=OFF \
       -DEDGE_BUILD_TESTS=OFF \
       -DEDGE_BUILD_GRPC=ON \
-    && cmake --build /src/edge-agent/build/release --target edge-agent -j"$(nproc)" \
-    && strip /src/edge-agent/build/release/edge-agent
+    && cmake --build /build --target edge-agent -j"$(nproc)" \
+    && strip /build/edge-agent
 
 FROM debian:bookworm-slim AS runtime
 
@@ -48,7 +48,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && mkdir -p /var/lib/edge-agent \
     && chown -R edgeagent:edgeagent /var/lib/edge-agent
 
-COPY --from=builder /src/edge-agent/build/release/edge-agent /usr/local/bin/edge-agent
+COPY --from=builder /build/edge-agent /usr/local/bin/edge-agent
 
 USER edgeagent
 

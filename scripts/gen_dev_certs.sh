@@ -53,6 +53,7 @@ openssl x509 -req -sha256 -days 365 \
   -extfile "${OUT_DIR}/client.ext" 2>/dev/null
 
 rm -f "${OUT_DIR}"/*.csr "${OUT_DIR}"/*.ext "${OUT_DIR}"/*.srl
-chmod 600 "${OUT_DIR}"/*.key
+# Local dev bind mounts are read by non-root container users (uavc2 / edgeagent).
+chmod 644 "${OUT_DIR}"/*.crt "${OUT_DIR}"/*.key
 
 echo "[gen_dev_certs] Done: ca.crt, server.{crt,key}, client.{crt,key} created in ${OUT_DIR}/"
