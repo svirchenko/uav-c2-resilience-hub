@@ -3,13 +3,14 @@
 [![CI](https://github.com/svirchenko/uav-c2-resilience-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/svirchenko/uav-c2-resilience-hub/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](edge-agent/CMakeLists.txt)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg)](https://fastapi.tiangolo.com/)
 [![Code style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://docs.astral.sh/ruff/)
 [![Typecheck: mypy strict](https://img.shields.io/badge/mypy-strict-blue.svg)](https://mypy-lang.org/)
 
 A production-style **UAV Command & Control (C2)** backend and Ground Control Station demonstrating how distributed software systems remain deterministic, safe, and observable under **Electronic Warfare (EW)** radio degradation, burst packet loss, and full link blackouts.
 
-Built with **Python 3.12**, **FastAPI**, **ArduPilot SITL / MAVLink 2**, **QGroundControl**, **WebSockets**, **SQLite WAL**, **Prometheus**, **Grafana**, and a **Leaflet tactical map UI** — runnable locally with zero hardware and zero paid Docker Desktop license (works natively with free Docker Engine in WSL2/Linux).
+Built with **Modern C++20**, **Python 3.12**, **FastAPI**, **gRPC/Protobuf + mTLS**, **ArduPilot SITL / MAVLink 2**, **QGroundControl**, **WebSockets**, **SQLite WAL**, **Prometheus**, **Grafana**, and a **Leaflet tactical map UI** — runnable locally with zero hardware and zero paid Docker Desktop license (works natively with free Docker Engine in WSL2/Linux).
 
 ---
 
@@ -29,11 +30,16 @@ Built with **Python 3.12**, **FastAPI**, **ArduPilot SITL / MAVLink 2**, **QGrou
 - **Programmable EW Channel Simulator (`EwFaultInjector`):** Deterministic seeded Bernoulli loss, **2-state Gilbert-Elliott Markov burst-loss** (`GOOD ↔ BAD`), non-blocking async latency/jitter (zero Head-of-Line blocking), and timed full radio blackouts.
 - **Bounded Edge Buffering & Session-Scoped Idempotent Replay (`TelemetryRingBuffer`):** Fixed-ceiling ring buffer prevents edge OOM while buffering dropped frames during partial loss (`DEGRADED`) and blackouts; on recovery, buffered frames reconcile idempotently via SQLite WAL composite PK `(uav_id, session_id, seq_id)` (`INSERT OR IGNORE`).
 - **Tactical Safety Envelope & Contested-Env Security:** Pre-upload geofence radius, altitude, and speed validation (`SafetyEnvelope`), command gating in `DISCONNECTED`/`LINK_LOST`/`FAILSAFE_RTL`, optional **API Key RBAC** (`observer` / `operator` / `ew_sim` / `admin`), and optional **MAVLink v2 message signing**.
+- **Process-Separated C++20 Edge Companion Agent (`edge-agent/`):** Standalone compiled C++20 daemon simulating an onboard companion computer (Raspberry Pi / NVIDIA Jetson) on an isolated `airframe_net`:
+  - **Crash-Safe Onboard SQLite WAL (`SqliteWalStore`):** Persists telemetry to disk (`pending_frames(session_id, seq_id, payload)`) under bounded `StorePolicy` (max frames / max bytes, oldest-first eviction) so flight logs survive both real RF blackouts and companion power cycles.
+  - **Outbound gRPC/Protobuf + mTLS (`GrpcUplinkClient` ↔ `GrpcEdgeAdapter`):** Dials outbound over `rf_link_net` (NAT/Starlink/LTE-safe) with a `2.5s` `GcsHeartbeat` watchdog that stops forwarding GCS heartbeats to ArduPilot on blackout (triggering authentic onboard `FAILSAFE_RTL`) and deletes buffered SQLite rows **only** after ground-side `AckTelemetryUpTo`.
+  - **Signed OTA Config & Observability:** Zero-dependency FIPS 180-4 / RFC 2104 HMAC-SHA256 `SignedConfigVerifier` with monotonic anti-rollback + atomic rollback on apply failure, embedded HTTP `:9101` `/healthz` + `/metrics`, and kernel-level EW drills (`scripts/netem_ew.sh` using Linux `tc netem` with automatic WSL2 `iptables` fallback).
 - **Hexagonal MAVLink 2 / SITL & QGroundControl Proxy (`UavLinkProtocol`):**
-  - **`MavlinkAdapter`**: Real MAVLink 2 TCP/UDP integration with serialized writes, `COMMAND_ACK` & `MISSION_ACK` validation, `TIMESYNC` RTT probing, `RADIO_STATUS` RSSI/noise metrics, and reconnect supervision.
+  - **`GrpcEdgeAdapter`**: Outbound mTLS gRPC server adapter (`UAV_ADAPTER=grpc_edge`) bridging the C++20 `edge-agent` into `C2Coordinator` with durable post-commit `AckTelemetryUpTo`.
+  - **`MavlinkAdapter`**: Direct MAVLink 2 TCP/UDP integration with serialized writes, `COMMAND_ACK` & `MISSION_ACK` validation, `TIMESYNC` RTT probing, `RADIO_STATUS` RSSI/noise metrics, and reconnect supervision.
   - **`QgcMavlinkProxy` (`:5762`)**: Async MAVLink 2 bridge enabling parallel **QGroundControl v4.4 Stable** flight control while preventing ArduCopter 4.0.3 FTP thread crashes, filtering `sysid=255` heartbeat echoes, and gating QGC heartbeats during active EW blackouts.
   - **`MockUavAdapter`**: Zero-dependency 10Hz kinematics simulator for instant local runs (`make run-local`) and CI.
-- **Observability & Governance:** Built-in **Prometheus** (`:9090`, 1s scrape) + auto-provisioned **Grafana** dashboard (`:3000`, 8 live panels), `/api/v1/health` & `/api/v1/readyz` probes, persistent link-incident audit log, C4 diagrams & ADRs (`docs/`), and strict `mypy --strict` + `ruff` + `pytest` (≥80% coverage) CI.
+- **Observability & Governance:** Built-in **Prometheus** (`:9090`, 1s scrape of both `c2-core:8000` and `edge-agent:9101`) + auto-provisioned **Grafana** dashboard (`:3000`, 10 live panels including Edge SQLite Buffer Depth & Edge Agent RSS/Reconnects), `/api/v1/health` & `/api/v1/readyz` probes, persistent link-incident audit log, C4 diagrams & ADRs (`docs/`), strict `mypy --strict` + `ruff` + `pytest` (≥80% coverage), and C++20 `-Wall -Wextra -Werror -Wpedantic` + `clang-format` + `clang-tidy` + GoogleTest under `ASan + UBSan`.
 
 ---
 
@@ -67,11 +73,33 @@ git clone https://github.com/svirchenko/uav-c2-resilience-hub.git
 cd uav-c2-resilience-hub
 cp .env.example .env
 
-# Start full 4-container stack (Linux / macOS / WSL2 Ubuntu):
+# Start direct 4-container stack (Linux / macOS / WSL2 Ubuntu):
 docker compose up --build -d
+
+# OR start v3 Distributed Edge-to-GCS stack (isolated airframe_net + rf_link_net + C++20 edge-agent + mTLS):
+bash scripts/gen_dev_certs.sh certs
+docker compose -f docker-compose.yml -f docker-compose.edge.yml up --build -d
+
+# Inject real kernel-level 15s RF blackout between edge-agent and c2-core:
+bash scripts/netem_ew.sh blackout 15
 ```
 
 *(Prefer a zero-Docker instant check? Run `pip install -e ".[dev]" && make run-local` to boot in <3s with `MockUavAdapter`.)*
+
+---
+
+## Performance Benchmark: C++20 `edge-agent` vs Python `MavlinkAdapter`
+
+Measured on the exact same machine (`WSL2 Ubuntu 24.04`, `g++ 13.3.0 -O3` Release vs `Python 3.12.3 + pymavlink + aiosqlite`) over an identical **500-frame MAVLink 2 TCP + durable disk SQLite WAL** workload (`python3 scripts/bench_edge_vs_python.py --frames 500`):
+
+| Metric | Python 3.12 (`MavlinkAdapter`) | C++20 (`edge-agent` Release) | Improvement |
+| :--- | ---: | ---: | ---: |
+| **Peak RSS Memory** | 56.05 MiB | **5.14 MiB** | **10.9× lower** |
+| **CPU Time (500 frames)** | 3,016.4 ms | **116.0 ms** | **26.0× less CPU** |
+| **CPU Utilization** | 133.8% | **71.6%** | **1.9× lower** |
+| **p50 Persist Latency** | 0.793 ms | **0.174 ms** | **4.6× faster** |
+| **p99 Persist Latency** | 3.378 ms | **1.746 ms** | **1.9× faster** |
+| **Sustained Throughput** | 221.8 fps | **3,077.8 fps** | **13.9× higher** |
 
 ---
 
@@ -100,26 +128,34 @@ Once all 4 containers are running (`sitl`, `c2-core`, `prometheus`, `grafana`):
 ## Running Tests & Quality Checks
 
 ```bash
-pytest -v --cov=uav_c2       # Unit (FSM, RingBuffer, FaultInjector, Safety, MAVLink, QGC Proxy, Repo) + Integration
-ruff check src tests scripts # Lint & import checks
-mypy src                     # Strict static type checking
+# Python C2 Core & GrpcEdgeAdapter (mTLS + Replay + FSM + MAVLink + QGC Proxy)
+pytest -v --cov=uav_c2
+ruff check src tests scripts
+mypy src
+
+# Modern C++20 Edge Companion Agent (GoogleTest under ASan + UBSan)
+cd edge-agent
+cmake --preset sanitizers
+cmake --build --preset sanitizers -j
+ctest --preset sanitizers --output-on-failure
 ```
 
 ---
 
 ## Documentation & ADRs
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — C4 diagrams, FSM, sequence, class, ER diagrams, QGC proxy & production gap analysis
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — v3 Distributed Edge-to-GCS C4 diagrams, FSM, real RF blackout sequence, C++20/Python class diagrams & dual SQLite WAL ER schemas
 - [`docs/ADR-001-link-resilience-fsm.md`](docs/ADR-001-link-resilience-fsm.md) — Deterministic FSM with hysteresis & dead-reckoning
 - [`docs/ADR-002-telemetry-buffering.md`](docs/ADR-002-telemetry-buffering.md) — Bounded edge ring buffer & session-scoped idempotent replay
 - [`docs/ADR-003-protocol-boundaries.md`](docs/ADR-003-protocol-boundaries.md) — Hexagonal adapter boundary between MAVLink 2 and C2 Core
+- [`docs/ADR-004-cpp20-edge-companion-agent.md`](docs/ADR-004-cpp20-edge-companion-agent.md) — Process-separated C++20 edge-agent, outbound gRPC/mTLS vs UDP/QUIC tradeoffs, SQLite WAL & `tc netem`
 - [`docs/LOCAL_DEV_AND_DEMO.md`](docs/LOCAL_DEV_AND_DEMO.md) — Free WSL2 Docker Engine setup, QGroundControl guide, and troubleshooting
-- [`AGENTS.md`](AGENTS.md) — Vendor-agnostic AI coding harness rules and verification workflow
+- [`AGENTS.md`](AGENTS.md) — Vendor-agnostic AI coding harness rules (Python 3.12 + Modern C++20) and verification loops
 
 ---
 
-## Post-v2 Roadmap (Planned Follow-Ups)
+## Roadmap
 
-- **Process-Separated Edge Companion Agent (`edge-agent`):** Standalone durable SQLite store-and-forward daemon bridging SITL and C2 Core over gRPC/Protobuf + mTLS across container network partitions (`tc netem`).
-- **Multi-UAV Fleet Coordination:** Concurrent SITL instances keyed by `sysid` with per-UAV tracks and inter-vehicle geofence deconfliction alerts.
+- ~~**Process-Separated Edge Companion Agent (`edge-agent`):**~~ **Shipped in v3** — Standalone C++20 SQLite WAL store-and-forward daemon bridging SITL and C2 Core over outbound gRPC/Protobuf + mTLS across isolated Docker networks with `tc netem` / `iptables` drills, signed HMAC-SHA256 OTA config, and Prometheus `:9101` metrics.
+- **Multi-UAV Fleet Coordination:** Concurrent SITL / `edge-agent` instances keyed by `uav_id`/`sysid` with per-UAV tracks and inter-vehicle geofence deconfliction alerts.
 - **CV Edge Worker (`RTSP + YOLO11n + ByteTrack`):** Containerized object-detection/tracking pipeline streaming bounding boxes and FPS/latency telemetry into the C2 HUD.

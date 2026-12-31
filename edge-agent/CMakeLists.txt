@@ -277,4 +277,18 @@ if(EDGE_BUILD_TESTS)
       GTest::gtest_main
   )
   gtest_discover_tests(edge_observability_tests)
+
+  add_executable(
+    edge_bench
+      tests/edge_bench.cpp
+  )
+  target_link_libraries(
+    edge_bench
+    PRIVATE
+      edge_storage
+      edge_mavlink
+      edge_observability
+      edge_warnings
+      Threads::Threads
+  )
 endif()

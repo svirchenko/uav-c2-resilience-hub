@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "feat/*"]
   pull_request:
     branches: ["main"]
 
@@ -22,7 +22,7 @@ jobs:
       - name: Install package and dev dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,mavlink]"
+          pip install -e ".[dev,mavlink,edge]"
 
       - name: Lint with Ruff
         run: ruff check src tests scripts
@@ -32,6 +32,70 @@ jobs:
 
       - name: Run unit and integration tests with coverage
         run: pytest -v --cov=uav_c2 --cov-report=term-missing --cov-fail-under=80
+
+  edge-agent-cpp:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install C++20, gRPC, SQLite, and clang toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            clang-format \
+            clang-tidy \
+            libgrpc++-dev \
+            libgtest-dev \
+            libprotobuf-dev \
+            libsqlite3-dev \
+            pkg-config \
+            protobuf-compiler-grpc
+
+      - name: Verify C++20 formatting (clang-format)
+        working-directory: edge-agent
+        run: |
+          clang-format --dry-run --Werror \
+            src/domain/*.hpp src/domain/*.cpp \
+            src/storage/*.hpp src/storage/*.cpp \
+            src/mavlink/*.hpp src/mavlink/*.cpp \
+            src/observability/*.hpp src/observability/*.cpp \
+            src/rpc/*.hpp src/rpc/*.cpp \
+            src/main.cpp \
+            tests/*.cpp
+
+      - name: Configure and build edge-agent with ASan + UBSan
+        working-directory: edge-agent
+        run: |
+          cmake --preset sanitizers
+          cmake --build --preset sanitizers -j"$(nproc)"
+
+      - name: Run GoogleTest suites under ASan + UBSan
+        working-directory: edge-agent
+        run: ctest --preset sanitizers --output-on-failure
+
+      - name: Run clang-tidy on pure C++20 domain and storage
+        working-directory: edge-agent
+        run: |
+          clang-tidy -p build/sanitizers \
+            src/domain/backoff.cpp \
+            src/domain/store_policy.cpp \
+            src/domain/hmac_sha256.cpp \
+            src/domain/config_verifier.cpp \
+            src/storage/sqlite_wal_store.cpp
+
+      - name: Run C++20 edge-agent binary <-> Python GrpcEdgeAdapter E2E test
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -e ".[dev,mavlink,edge]"
+          pytest -v tests/integration/test_edge_agent_binary_e2e.py
+
+      - name: Build multi-stage edge-agent Docker image
+        run: |
+          docker build -f edge-agent/Dockerfile -t uav-edge-agent:ci .
+          docker images uav-edge-agent:ci --format "Edge image size: {{.Size}}"
 
   docker-build-check:
     runs-on: ubuntu-latest
