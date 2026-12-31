@@ -150,6 +150,7 @@ ctest --preset sanitizers --output-on-failure
 - [`docs/ADR-002-telemetry-buffering.md`](docs/ADR-002-telemetry-buffering.md) — Bounded edge ring buffer & session-scoped idempotent replay
 - [`docs/ADR-003-protocol-boundaries.md`](docs/ADR-003-protocol-boundaries.md) — Hexagonal adapter boundary between MAVLink 2 and C2 Core
 - [`docs/ADR-004-cpp20-edge-companion-agent.md`](docs/ADR-004-cpp20-edge-companion-agent.md) — Process-separated C++20 edge-agent, outbound gRPC/mTLS vs UDP/QUIC tradeoffs, SQLite WAL & `tc netem`
+- [`docs/OBSERVABILITY_AND_METRICS.md`](docs/OBSERVABILITY_AND_METRICS.md) — Full Prometheus & Grafana metrics specification (`uav_*` & `edge_*`), panel-by-panel reading guide, PromQL queries & alert thresholds
 - [`docs/LOCAL_DEV_AND_DEMO.md`](docs/LOCAL_DEV_AND_DEMO.md) — Free WSL2 Docker Engine setup, QGroundControl guide, and troubleshooting
 - [`AGENTS.md`](AGENTS.md) — Vendor-agnostic AI coding harness rules (Python 3.12 + Modern C++20) and verification loops
 
