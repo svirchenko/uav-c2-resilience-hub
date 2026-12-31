@@ -14,3 +14,4 @@ During an EW blackout, the UAV continues flying and generating 10Hz telemetry (i
 ## Consequences
 - **Positive:** Constant memory ceiling on edge hardware, zero duplicate flight-log rows even if a reconnect drops mid-replay, full post-mission trajectory reconstruction.
 - **Tradeoff:** Blackouts longer than ~3.3 minutes at 10Hz lose the oldest buffered ticks (tracked via `evicted_count`).
+- **v3 Evolution:** Extended in [`ADR-004-cpp20-edge-companion-agent.md`](ADR-004-cpp20-edge-companion-agent.md), which moves store-and-forward durability onto the onboard C++20 `edge-agent` backed by disk **SQLite WAL** (`pending_frames`) and `AckTelemetryUpTo` while preserving ground-side `(uav_id, session_id, seq_id)` idempotency.

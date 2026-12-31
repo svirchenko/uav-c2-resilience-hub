@@ -14,3 +14,4 @@ Isolate flight-controller protocols behind **`UavLinkProtocol`** (`src/uav_c2/ga
 ## Consequences
 - **Positive:** Any reviewer can run the full C2 stack locally in <5 seconds (`UAV_ADAPTER=mock`) or run real containerized ArduPilot SITL (`docker compose up --build -d`) with zero code changes; future PX4 or gRPC/mTLS edge adapters plug in cleanly.
 - **Tradeoff:** `MockUavAdapter` approximates copter kinematics rather than full aerodynamic/wind physics (covered by SITL mode).
+- **v3 Evolution:** Realized in [`ADR-004-cpp20-edge-companion-agent.md`](ADR-004-cpp20-edge-companion-agent.md) via `GrpcEdgeAdapter` (`UAV_ADAPTER=grpc_edge`), implementing `UavLinkProtocol` for outbound mTLS streams from the C++20 `edge-agent`.

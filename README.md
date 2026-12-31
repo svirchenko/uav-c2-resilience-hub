@@ -50,7 +50,7 @@ Built with **Modern C++20**, **Python 3.12**, **FastAPI**, **gRPC/Protobuf + mTL
 ![C4 Level 1 — System Context Diagram](docs/diagrams/c4-system-context.png)
 
 <details>
-<summary><strong>View C4 Level 2 — Container Diagram (Docker services, databases, ports &amp; protocols)</strong></summary>
+<summary><strong>View C4 Level 2 — Container Diagram (Onboard C++20 Edge Agent, SQLite WAL DBs, isolated networks &amp; mTLS)</strong></summary>
 
 <br/>
 
@@ -105,20 +105,21 @@ Measured on the exact same machine (`WSL2 Ubuntu 24.04`, `g++ 13.3.0 -O3` Releas
 
 ## Interactive Verification (60-Second Local Demo)
 
-Once all 4 containers are running (`sitl`, `c2-core`, `prometheus`, `grafana`):
+Once the stack is running (`sitl`, `c2-core`, `prometheus`, `grafana`, plus `edge-agent` in v3 Edge Companion mode):
 
 1. **Operator Map UI:** Open [`http://localhost:8000`](http://localhost:8000)
-   - Verify the quadcopter icon is centered at home with badge **`CONNECTED`** (`adapter: ardupilot_mavlink`).
+   - Verify the quadcopter icon is centered at home with badge **`CONNECTED`** (`adapter: grpc_edge` in Edge Companion mode, or `ardupilot_mavlink` in direct mode).
    - Click **`Arm & Takeoff (30m)`** (icon turns green as it climbs to 30m in `GUIDED` mode).
    - Click 3 points on the map to drop waypoints, then click **`Start Mission`** (validates geofence envelope, completes ArduPilot `MISSION_REQUEST` handshake, switches to `AUTO`).
-   - Click **`15s EW Blackout`**:
-     - Watch the link badge transition **`CONNECTED → LINK_LOST`** (3.5s, orange dashed dead-reckoning line + growing CEP circle appear) → **`FAILSAFE_RTL`** (10s, home-vector projection activates).
-     - At 15s, the link restores → **`RECOVERED → CONNECTED`** with automatic idempotent replay of all buffered telemetry frames while the UAV returns home in **`RTL`** mode.
-2. **Grafana Live Observability Dashboard:** Open [`http://localhost:3000`](http://localhost:3000) *(no login required — auto-loads the 8-panel **UAV C2 Telemetry & Link-Resilience** dashboard)*
-3. **Prometheus UI & Raw Metrics:** [`http://localhost:9090`](http://localhost:9090) and [`http://localhost:8000/metrics`](http://localhost:8000/metrics)
-4. **Interactive Swagger Docs:** [`http://localhost:8000/docs`](http://localhost:8000/docs)
-5. **QGroundControl v4.4 Stable (Optional Desktop GCS):** Connect via **Comm Links → Add → TCP `127.0.0.1:5762`** (bridged via `c2-core`'s MAVLink 2 proxy) to fly and monitor the same live SITL copter & waypoints in parallel with the C2 UI.
-6. **Automated E2E Demo Script** (optional, run in a second terminal):
+   - **Trigger a 15s Blackout:**
+     - In **v3 Edge Companion mode**, inject a real kernel-level blackout on `rf_link_net`: `bash scripts/netem_ew.sh blackout 15` (onboard `edge-agent` stops forwarding GCS heartbeats to SITL after 2.5s, writes telemetry durably into its local disk **SQLite WAL**, ArduPilot triggers authentic onboard `FAILSAFE_RTL` at 10s, and upon recovery at 15s all buffered frames drain idempotently via `AckTelemetryUpTo`).
+     - In **direct / mock mode**, click **`15s EW Blackout`** in the UI to drive the same **`CONNECTED → LINK_LOST`** (3.5s, orange dashed dead-reckoning + growing CEP circle) → **`FAILSAFE_RTL`** (10s, home-vector projection) → **`RECOVERED → CONNECTED`** cycle.
+2. **Grafana Live Observability Dashboard:** Open [`http://localhost:3000`](http://localhost:3000) *(no login required — auto-loads the 10-panel **UAV C2 Telemetry & Link-Resilience** dashboard including **Edge SQLite Buffer Depth** and **Edge Agent RSS & Reconnects**)*
+3. **Edge Companion Agent Metrics & Health (v3 Edge Mode):** [`http://localhost:9101/metrics`](http://localhost:9101/metrics) and [`http://localhost:9101/healthz`](http://localhost:9101/healthz)
+4. **Prometheus UI & Raw Ground Metrics:** [`http://localhost:9090`](http://localhost:9090) and [`http://localhost:8000/metrics`](http://localhost:8000/metrics)
+5. **Interactive Swagger Docs:** [`http://localhost:8000/docs`](http://localhost:8000/docs)
+6. **QGroundControl v4.4 Stable (Optional Desktop GCS in direct `mavlink` mode):** Connect via **Comm Links → Add → TCP `127.0.0.1:5762`** (bridged via `c2-core`'s MAVLink 2 proxy) to fly and monitor the same live SITL copter & waypoints in parallel with the C2 UI.
+7. **Automated E2E Demo Script** (optional, run in a second terminal):
    ```bash
    python3 scripts/run_demo_scenario.py --base-url http://localhost:8000
    ```
