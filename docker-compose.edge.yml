@@ -47,7 +47,7 @@ services:
   c2-core:
     networks:
       - rf_link_net
-    ports:
+    ports: !override
       - "${C2_PORT:-8000}:8000"
       - "${EDGE_GRPC_PORT:-50051}:50051"
     environment:
